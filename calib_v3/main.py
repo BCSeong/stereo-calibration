@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import atexit
+import os
 import traceback
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -36,6 +38,63 @@ def _prompt_yes_no(prompt: str, default: bool = False) -> bool:
     if raw == "":
         return default
     return raw in ("y", "yes")
+
+
+def _detect_file(det: ThreeDotDetector, img_path: Path, keep_debug_image: bool = False):
+    """Load + detect one frame. Returns (image shape or None, DetectionResult or None)."""
+    gray = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
+    if gray is None:
+        return None, None
+    res = det.run_on_image(img_path, gray)
+    # cv2.KeyPoint does not pickle and main never reads it; the 16 MB binarized image is only needed for
+    # --save_debug and otherwise dominated the result transfer from the workers (~3.4 GB per run)
+    return gray.shape, replace(res, all_keypoints=[],
+                               binarized_image=res.binarized_image if keep_debug_image else None)
+
+
+_POOL = None
+_POOL_WORKERS = 0
+
+
+def _init_pool_worker() -> None:
+    # each worker handles whole frames; OpenCV's own thread pool in 16 processes oversubscribes the cores
+    # (measured: 16 workers 5.7 s -> 4.8 s for 200 frames)
+    cv2.setNumThreads(1)
+
+
+def warmup(workers: int = 0) -> int:
+    """Start the detection process pool ahead of run() and keep it for later runs.
+
+    Spawning Windows worker processes and importing cv2/numpy/scipy in each takes ~1.3 s, more than the
+    whole detection work, so a long-lived caller (GUI, service, batch of calibrations) pays it once.
+    Returns the worker count."""
+    global _POOL, _POOL_WORKERS
+    workers = workers if workers > 0 else min(os.cpu_count() or 1, 16)
+    if workers <= 1:
+        return 1
+    if _POOL is None or _POOL_WORKERS != workers:
+        from concurrent.futures import ProcessPoolExecutor, wait
+        if _POOL is not None:
+            _POOL.shutdown()
+        _POOL = ProcessPoolExecutor(max_workers=workers, initializer=_init_pool_worker)
+        _POOL_WORKERS = workers
+        # force every worker to spawn and finish its imports now
+        wait([_POOL.submit(os.getpid) for _ in range(workers * 2)])
+        atexit.register(_POOL.shutdown)
+    return workers
+
+
+def iter_detections(det: ThreeDotDetector, images: List[Path], workers: int, keep_debug_image: bool = False):
+    """Yield (img_path, shape, result) in input order. Frames are independent, so a process pool
+    gives the same results as the serial loop (the per-frame cost is Python, not pixels)."""
+    workers = warmup(workers)
+    if workers <= 1:
+        for p in images:
+            yield (p, *_detect_file(det, p, keep_debug_image))
+        return
+    n = len(images)
+    for p, out in zip(images, _POOL.map(_detect_file, [det] * n, images, [keep_debug_image] * n, chunksize=2)):
+        yield (p, *out)
 
 
 def run(argv=None) -> RuntimeState:
@@ -168,18 +227,20 @@ def run(argv=None) -> RuntimeState:
     target_frames = len(target_images)
     logger.info('[INFO] total frames=%d (skip=%d)', total_frames, config.skip)
     logger.info('[INFO] target frames=%d', target_frames)
-    logger.info('[ENTER] Blob scan start with %d frames', target_frames)
-    for img_path in target_images:
+    workers = warmup(config.workers)
+    logger.info('[INFO] detection workers=%d', workers)
+    for img_path, img_shape, res in iter_detections(det, target_images, workers, bool(config.save_debug)):
         gray = None
         pts = None
         diam = None
+        success_flag = 0.0
         try:
-            # 이미지 로드 → 즉시 검출 → 저장 후 해제
-            gray = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
-            if gray is None:
+            if res is None:
                 failed += 1
                 continue
-            res = det.run_on_image(img_path, gray)
+            # 디버그 시각화에만 원본 이미지가 필요하므로 그때만 다시 로드
+            if config.save_debug:
+                gray = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
             pts = res.points_xy
             diam = res.diameters
 
@@ -281,7 +342,7 @@ def run(argv=None) -> RuntimeState:
                     
                     # RuntimeState 업데이트, 이미지 크기 저장 (첫 번째 성공 프레임에서)
                     if STATE.image_size is None:
-                        STATE.image_size = (gray.shape[0], gray.shape[1])  # (height, width)
+                        STATE.image_size = (img_shape[0], img_shape[1])  # (height, width)
 
             
             # blob & grid 통계 누적
@@ -458,7 +519,10 @@ def run(argv=None) -> RuntimeState:
                 RuntimeState=STATE,
                 output_dir=config.dst,
                 debug_dir=config.debug_dir,
-                save_error_plots_flag=config.save_error,                
+                save_error_plots_flag=config.save_error and not config.fast,
+                save_error_dots=not config.fast,
+                # --fast: .tiff only (read by apply_stereo_camera_remap and smtvision iciutils); .bin has the same data
+                map_formats=('tiff',) if config.fast else ('tiff', 'bin'),
                 verbose=config.verbose
             )
                 

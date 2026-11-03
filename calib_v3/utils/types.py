@@ -85,6 +85,8 @@ class AppConfig:
     save_error: bool = True # 각 이미지 간 물리적 거리, 필수
     save_remap_preview: bool = True # remap 이후 이미지가 x+ 방향으로 이동하는지 확인하기 위해 성공한 프레임 중 처음 3개만 생성
     verbose: bool = True
+    fast: bool = False # 결과 파일만 저장: ErrorDotsReport.json, translation plot, map .bin 생략 (.tiff만) (calibration 결과/LUT 동일)
+    workers: int = 0 # 검출 병렬 프로세스 수. 0 = 자동(CPU 코어 수, 최대 16), 1 = 단일 프로세스
     
     # obj point 와 img point 쌍으로 camera calibration 시 outlier 제거를 위한 임계값 설정.
     # 현제 시스템에서는 사용하지 않는 것이 더 좋은 성능을 보임.
