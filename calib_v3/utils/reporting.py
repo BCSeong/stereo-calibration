@@ -2,6 +2,7 @@ from __future__ import annotations
 import traceback
 import json
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 import numpy as np
@@ -133,19 +134,59 @@ def _make_err_dots_json(RuntimeState: RuntimeState) -> Dict:
     return out
 
 
+def _json_default(obj):
+    # numpy 스칼라/배열을 JSON 직렬화 가능 형태로 변환
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    return str(obj)
+
+
+def _dumps_indent2(o, depth: int = 0) -> str:
+    """json.dumps(indent=2, ensure_ascii=False)와 바이트 동일한 출력.
+
+    파일로 indent dump하면 순수 Python 인코더 + 작은 write 수백만 번이라 느리다.
+    숫자만 든 1D/2D 리스트는 C 인코더로 한 번에 직렬화한 뒤 문자열 치환으로 들여쓴다.
+    """
+    if isinstance(o, (np.generic, np.ndarray)):
+        o = _json_default(o)
+    close = '\n' + '  ' * depth
+    if isinstance(o, dict):
+        if not o:
+            return '{}'
+        ind = '  ' * (depth + 1)
+        parts = []
+        for k, v in o.items():
+            kt = json.dumps(k, ensure_ascii=False) if isinstance(k, str) else '"' + json.dumps(k) + '"'
+            parts.append(f'{ind}{kt}: {_dumps_indent2(v, depth + 1)}')
+        return '{\n' + ',\n'.join(parts) + close + '}'
+    if isinstance(o, (list, tuple)):
+        if not o:
+            return '[]'
+        ind = '  ' * (depth + 1)
+        if isinstance(o[0], (list, float, int)) and not isinstance(o[0], bool):
+            c = json.dumps(o, ensure_ascii=False, default=_json_default)
+            # 문자열/딕셔너리/빈 리스트/3중 중첩이 없는 경우에만 치환 경로 사용
+            if '"' not in c and '{' not in c and '[]' not in c and '[[[' not in c:
+                n = c.count('[')
+                if n == 1:
+                    return '[\n' + ind + c[1:-1].replace(', ', ',\n' + ind) + close + ']'
+                if n == len(o) + 1 and c.count('], [') == len(o) - 1:
+                    j = '  ' * (depth + 2)
+                    sep = '\n' + ind + '],\n' + ind + '[\n' + j
+                    body = c[2:-2].replace(', ', ',\n' + j).replace('],\n' + j + '[', sep)
+                    return '[\n' + ind + '[\n' + j + body + '\n' + ind + ']' + close + ']'
+        return '[\n' + ',\n'.join(ind + _dumps_indent2(v, depth + 1) for v in o) + close + ']'
+    return json.dumps(o, ensure_ascii=False, default=_json_default)
+
+
 def _save_json(path: Path, data: Dict) -> None:
     """JSON 파일로 저장"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    def _json_default(obj):
-        # numpy 스칼라/배열을 JSON 직렬화 가능 형태로 변환
-        import numpy as _np
-        if isinstance(obj, _np.generic):
-            return obj.item()
-        if isinstance(obj, _np.ndarray):
-            return obj.tolist()
-        return str(obj)
+    text = _dumps_indent2(data)
     with path.open('w', encoding='utf-8') as f:
-        json.dump(data, f, indent=2, ensure_ascii=False, default=_json_default)
+        f.write(text)
 
 
 def save_calibration_results_from_runtime_state(
@@ -154,14 +195,16 @@ def save_calibration_results_from_runtime_state(
     debug_dir: Path,
     save_error_plots_flag: bool = True,
     verbose: bool = True,
-    generate_pseudo_backward: bool = True
+    generate_pseudo_backward: bool = True,
+    save_error_dots: bool = True,
+    map_formats: Tuple[str, ...] = ('tiff', 'bin')
 ) -> None:
 
     if generate_pseudo_backward:
         # dataclass를 복사한 뒤 필요한 필드만 교체
         # map_x/map_y는 뒤집힌 새 배열을 사용해 원본을 보호
-        flipped_map_x = np.ascontiguousarray(RuntimeState.map_x[::-1, ::-1])
-        flipped_map_y = np.ascontiguousarray(RuntimeState.map_y[::-1, ::-1])
+        flipped_map_x = cv2.flip(RuntimeState.map_x, -1)
+        flipped_map_y = cv2.flip(RuntimeState.map_y, -1)
         backward_RuntimeState = replace(
             RuntimeState,
             map_x=flipped_map_x,
@@ -178,14 +221,15 @@ def save_calibration_results_from_runtime_state(
         logger.info('[REPORTING] Pseudo backward RuntimeState created')
 
     # 1. ------------------------------------------------------------
-    # LUT 저장 (forward)
-    lut_dir = Path(output_dir) 
-    save_maps(lut_dir, RuntimeState.map_x, RuntimeState.map_y)
-
-    # LUT 저장 (backward)    
-    if generate_pseudo_backward:
-        backward_lut_dir = Path(output_dir) / 'calibration_lut_backward'
-        save_maps(backward_lut_dir, backward_RuntimeState.map_x, backward_RuntimeState.map_y)  
+    # LUT 저장 (forward / backward 동시에: 서로 독립인 파일 쓰기)
+    lut_dir = Path(output_dir)
+    with ThreadPoolExecutor(2) as ex:
+        futs = [ex.submit(save_maps, lut_dir, RuntimeState.map_x, RuntimeState.map_y, map_formats)]
+        if generate_pseudo_backward:
+            backward_lut_dir = Path(output_dir) / 'calibration_lut_backward'
+            futs.append(ex.submit(save_maps, backward_lut_dir, backward_RuntimeState.map_x, backward_RuntimeState.map_y, map_formats))
+        for fu in futs:
+            fu.result()
 
     if verbose:
         logger = get_logger()
@@ -208,11 +252,12 @@ def save_calibration_results_from_runtime_state(
     
     # 3. ------------------------------------------------------------
     # ErrorDotsReport.json 저장   
-    err_dots_json = _make_err_dots_json(RuntimeState)
-    _save_json(debug_dir / 'ErrorDotsReport.json', err_dots_json)
-    if verbose:
-        logger = get_logger()
-        logger.info('[REPORTING] Calibration error dots JSON saved to %s', str(debug_dir / 'ErrorDotsReport.json'))
+    if save_error_dots:
+        err_dots_json = _make_err_dots_json(RuntimeState)
+        _save_json(debug_dir / 'ErrorDotsReport.json', err_dots_json)
+        if verbose:
+            logger = get_logger()
+            logger.info('[REPORTING] Calibration error dots JSON saved to %s', str(debug_dir / 'ErrorDotsReport.json'))
 
 
     if save_error_plots_flag and RuntimeState.folder_index_list is not None:

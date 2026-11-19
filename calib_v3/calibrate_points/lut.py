@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from typing import Tuple
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import cv2
 import tifffile as tiff
+from numba import njit
 from pathlib import Path
 from ..utils.config import TransportConfig
 
@@ -134,49 +136,81 @@ def _apply_flip_if_needed(map_x: np.ndarray, map_y: np.ndarray, transport: Tuple
 
 
 
+@njit(cache=True, nogil=True)
+def _max_rect_dp(valid: np.ndarray) -> Tuple[int, int, int, int]:
+    """Largest all-True axis-aligned rectangle -> (y0, y1, x0, x1), inclusive.
+
+    Row-wise maximal-rectangle DP (height/left/right per column; a per-pixel Python histogram stack took
+    ~16 s on 4k maps, numpy per row ~0.5 s). Every maximal rectangle ending at row y is
+    height[x] x [left[x], right[x]) for some x, so the first row reaching the best area gives the same bbox
+    as the stack scan. Tie-break inside a row = the stack scan's: the rectangle closed first, i.e.
+    smallest right, then tallest, then smallest x.
+    """
+    Hm, Wm = valid.shape
+    heights = np.zeros(Wm, np.int64)
+    left = np.zeros(Wm, np.int64)
+    right = np.full(Wm, Wm, np.int64)
+    best_area = 0
+    by0, by1, bx0, bx1 = 0, Hm - 1, 0, Wm - 1
+    for y in range(Hm):
+        cur = 0
+        for x in range(Wm):
+            if valid[y, x]:
+                heights[x] += 1
+                left[x] = max(left[x], cur)
+            else:
+                heights[x] = 0
+                left[x] = 0
+                cur = x + 1
+        cur = Wm
+        for x in range(Wm - 1, -1, -1):
+            if valid[y, x]:
+                right[x] = min(right[x], cur)
+            else:
+                right[x] = Wm
+                cur = x
+        bx = -1
+        bar = 0
+        for x in range(Wm):
+            a = heights[x] * (right[x] - left[x])
+            if a > bar or (a == bar and bx >= 0 and (right[x] < right[bx] or (right[x] == right[bx] and heights[x] > heights[bx]))):
+                bar = a
+                bx = x
+        if bar > best_area:
+            best_area = bar
+            by0, by1, bx0, bx1 = y - heights[bx] + 1, y, left[bx], right[bx] - 1
+    return by0, by1, bx0, bx1
+
+
 def _largest_all_valid_rect(map_x: np.ndarray, map_y: np.ndarray, max_index_for_map_x: int, max_index_for_map_y: int, margin: float = 0.0) -> Tuple[np.ndarray, np.ndarray, Tuple[int, int, int, int]]:
     """유효한 영역에서 가장 큰 직사각형 찾기"""
     Hm, Wm = map_x.shape
     valid = (map_x >= margin) & (map_x <= (max_index_for_map_x - 1.0 - margin)) & (map_y >= margin) & (map_y <= (max_index_for_map_y - 1.0 - margin))
     
-    heights = np.zeros(Wm, dtype=np.int32)
-    best_area = 0
-    best_bbox = (0, Hm-1, 0, Wm-1)
-    
-    for y in range(Hm):
-        row = valid[y]
-        heights[row] += 1
-        heights[~row] = 0
-        stack: list[tuple[int, int]] = []
-        
-        for x in range(Wm + 1):
-            hgt = int(heights[x]) if x < Wm else 0
-            start_x = x
-            while stack and stack[-1][1] > hgt:
-                sx, sh = stack.pop()
-                area = sh * (x - sx)
-                if area > best_area:
-                    best_area = area
-                    best_bbox = (y - sh + 1, y, sx, x - 1)
-                start_x = sx
-            stack.append((start_x, hgt))
-    
+    best_bbox = tuple(int(v) for v in _max_rect_dp(valid))
     y0, y1, x0, x1 = best_bbox
     return map_x[y0:y1+1, x0:x1+1], map_y[y0:y1+1, x0:x1+1], best_bbox
 
 
-def save_maps(lut_dir: Path, map_x: np.ndarray, map_y: np.ndarray) -> None:
-    """LUT 맵을 다양한 형태로 저장"""
+def save_maps(lut_dir: Path, map_x: np.ndarray, map_y: np.ndarray, formats: Tuple[str, ...] = ('tiff', 'bin')) -> None:
+    """LUT 맵을 다양한 형태로 저장 (formats: 'tiff' 와/또는 'bin', 내용은 같음)"""
     lut_dir.mkdir(parents=True, exist_ok=True)
-    
-    # TIFF 형태로 저장
-    tiff.imwrite(str(lut_dir / 'map_x.tiff'), map_x.astype(np.float32))
-    tiff.imwrite(str(lut_dir / 'map_y.tiff'), map_y.astype(np.float32))
-    
-    # 바이너리 형태로 저장
-    map_x.astype(np.float32).ravel(order='C').tofile(str(lut_dir / 'map_x.bin'))
-    map_y.astype(np.float32).ravel(order='C').tofile(str(lut_dir / 'map_y.bin'))
-    
+    maps = {'map_x': np.ascontiguousarray(map_x, dtype=np.float32),
+            'map_y': np.ascontiguousarray(map_y, dtype=np.float32)}
+
+    def _write_bin(name, m):
+        with open(lut_dir / f'{name}.bin', 'wb') as f:
+            f.write(memoryview(m).cast('B'))
+
+    # 파일들은 서로 독립이라 스레드로 동시에 쓴다
+    with ThreadPoolExecutor(4) as ex:
+        futs = []
+        if 'tiff' in formats:
+            futs += [ex.submit(tiff.imwrite, str(lut_dir / f'{n}.tiff'), m) for n, m in maps.items()]
+        if 'bin' in formats:
+            futs += [ex.submit(_write_bin, n, m) for n, m in maps.items()]
+        for fu in futs:
+            fu.result()
 
 
 def generate_lut(

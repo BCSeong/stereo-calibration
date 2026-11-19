@@ -40,6 +40,8 @@ def build_argparser() -> argparse.ArgumentParser:
     ap.add_argument('--lut_crop_margin', dest='lut_crop_margin', type=float, default=default_config.lut_crop_margin, help='lut crop margin, 0.0 means no additional crop')
     
     # runtime/control ---------------------------------------------------------
+    ap.add_argument('--fast', dest='fast', action='store_true', default=default_config.fast, help='write only the calibration results (LotaCalibrationResult.json + maps); skip ErrorDotsReport.json, the translation plot and the .bin copies of the maps (.tiff only)')
+    ap.add_argument('--workers', dest='workers', type=int, default=default_config.workers, help='detection worker processes, 0 = auto (cpu count, max 16), 1 = serial')
     ap.add_argument('--skip', dest='skip', type=int, default=default_config.skip, help='skip frames, 1 means all frames, 10 means every 10th frame')
     ap.add_argument('--save_debug', dest='save_debug', action='store_true', default=None, help='save debug images (prompted interactively if omitted)')
     ap.add_argument('--save_error', dest='save_error', action='store_true', default=default_config.save_error, help='save error')

@@ -74,28 +74,24 @@ def compute_grid_orientation(grid_uv_to_idx: Dict[Tuple[int, int], int], pts_xy:
     """그리드 u,v 방향 각도 추정 (이미지 좌표계 기준, degree)"""
     if not grid_uv_to_idx or pts_xy is None:
         return {"u_deg": 0.0, "v_deg": 0.0}
-    u_vecs = []
-    v_vecs = []
-    key_set = set(grid_uv_to_idx.keys())
-    for (u, v), idx in grid_uv_to_idx.items():
-        if (u + 1, v) in key_set:
-            j = grid_uv_to_idx[(u + 1, v)]
-            u_vecs.append(pts_xy[j] - pts_xy[idx])
-        if (u, v + 1) in key_set:
-            j = grid_uv_to_idx[(u, v + 1)]
-            v_vecs.append(pts_xy[j] - pts_xy[idx])
+    keys = np.array(list(grid_uv_to_idx.keys()), dtype=np.int64)
+    idxs = np.array(list(grid_uv_to_idx.values()), dtype=np.int64)
+    u0, v0 = keys.min(axis=0)
+    # (u,v) -> idx 조밀 룩업 (-1 = 없음), +1 패딩으로 이웃 조회 경계 처리
+    lut = np.full((keys[:, 0].max() - u0 + 2, keys[:, 1].max() - v0 + 2), -1, dtype=np.int64)
+    ku, kv = keys[:, 0] - u0, keys[:, 1] - v0
+    lut[ku, kv] = idxs
+    pts = np.asarray(pts_xy)
 
-    def mean_angle(vecs):
-        if not vecs:
+    def mean_angle(nbr):
+        ok = nbr >= 0
+        if not ok.any():
             return 0.0
-        arr = np.array(vecs, dtype=np.float64)
-        ang = np.arctan2(arr[:, 1], arr[:, 0])
-        mean_ang = math.degrees(math.atan2(np.mean(np.sin(ang)), np.mean(np.cos(ang))))
-        return float(mean_ang)
+        d = (pts[nbr[ok]] - pts[idxs[ok]]).astype(np.float64)  # 원본과 같이 원 dtype에서 차분
+        ang = np.arctan2(d[:, 1], d[:, 0])
+        return float(math.degrees(math.atan2(np.mean(np.sin(ang)), np.mean(np.cos(ang)))))
 
-    u_deg = mean_angle(u_vecs)
-    v_deg = mean_angle(v_vecs)
-    return {"u_deg": u_deg, "v_deg": v_deg}
+    return {"u_deg": mean_angle(lut[ku + 1, kv]), "v_deg": mean_angle(lut[ku, kv + 1])}
 
 # deprecated, instead use compute_relative_transforms_without_rotation
 def compute_relative_transforms(
@@ -267,12 +263,14 @@ def plot_series_with_prefix(
     try:
         logger = get_logger()
         logger.info('[ENTER] plot_series_with_prefix(%s) -> %s', prefix, str(out_dir))
-        import matplotlib
-        matplotlib.use('Agg')
-        import matplotlib.pyplot as plt
+        # pyplot 없이 OO API만 써서 전역 상태/백엔드 초기화 비용을 피한다
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
 
         # translations
-        fig, axes = plt.subplots(3, 1, figsize=(8, 10), sharex=True)
+        fig = Figure(figsize=(8, 10))
+        FigureCanvasAgg(fig)
+        axes = fig.subplots(3, 1, sharex=True)
         comps = [(0, 'X'), (1, 'Y'), (2, 'Z')]
         for ax_idx, (c, name) in enumerate(comps):
             ax = axes[ax_idx]
@@ -294,9 +292,8 @@ def plot_series_with_prefix(
             if ax.get_legend_handles_labels()[0]:
                 ax.legend()
         axes[-1].set_xlabel('Cumulative Distance (um)')
-        plt.tight_layout()
-        plt.savefig(out_dir / f'{prefix}_translation_series.png', dpi=150, bbox_inches='tight')
-        plt.close()
+        fig.tight_layout()
+        fig.savefig(out_dir / f'{prefix}_translation_series.png', dpi=150, bbox_inches='tight')
 
         # rotations
         # deprecated, no longer in use

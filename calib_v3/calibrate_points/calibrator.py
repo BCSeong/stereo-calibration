@@ -5,6 +5,31 @@ import numpy as np
 import cv2
 from ..utils.logger import get_logger
 from ..utils.types import CalibResult, RuntimeState
+from .fast_calib import fast_calibrate_camera
+
+
+def _calibrate_camera(object_points_list: List[np.ndarray],
+                      image_points_list: List[np.ndarray],
+                      image_size: Tuple[int, int],
+                      K0: Optional[np.ndarray],
+                      dist0: Optional[np.ndarray],
+                      flags: int
+                      ) -> Tuple[float, np.ndarray, np.ndarray, Tuple[np.ndarray, ...], Tuple[np.ndarray, ...]]:
+    """cv2.calibrateCamera with a fast path for the default (flags=0) case.
+
+    The fast solver minimises the same cost to the same optimum (~1e-10 rel on K) in ~0.1 s
+    instead of ~2-3 s; anything it does not handle (guesses, other flags, non-planar target,
+    no convergence) goes to OpenCV.
+    """
+    if flags == 0:
+        try:
+            res = fast_calibrate_camera(object_points_list, image_points_list, image_size)
+        except np.linalg.LinAlgError:
+            res = None
+        if res is not None:
+            return res
+        get_logger().warning('[WARN] fast calibration did not converge, falling back to cv2.calibrateCamera')
+    return cv2.calibrateCamera(object_points_list, image_points_list, image_size, K0, dist0, flags=flags)
 
 
 def calibrate_shared(RuntimeState: RuntimeState,
@@ -45,8 +70,8 @@ def calibrate_shared(RuntimeState: RuntimeState,
         )
 
     
-    ret, K, dist, rvecs, tvecs_mm = cv2.calibrateCamera(
-        object_points_list_mm, image_points_list_px, image_size, K0, dist0, flags=flags
+    ret, K, dist, rvecs, tvecs_mm = _calibrate_camera(
+        object_points_list_mm, image_points_list_px, image_size, K0, dist0, flags
     )        
     std_intr, std_extr = None, None
     per_view_errs = _compute_per_view_errors(object_points_list_mm, image_points_list_px, rvecs, tvecs_mm, K, dist)    
@@ -109,8 +134,8 @@ def _remove_outlier_frames(object_points_list: List[np.ndarray],
         flags |= cv2.CALIB_USE_INTRINSIC_GUESS
         K0 = K_guess.astype(np.float64)
 
-    ret, K, dist, rvecs, tvecs = cv2.calibrateCamera(
-        objectPoints=object_points_list, imagePoints=image_points_list, imageSize=image_size, cameraMatrix=K0, distCoeffs=dist0, flags=flags
+    ret, K, dist, rvecs, tvecs = _calibrate_camera(
+        object_points_list, image_points_list, image_size, K0, dist0, flags
     )
     per_view_errs = _compute_per_view_errors(object_points_list, image_points_list, rvecs, tvecs, K, dist)        
     

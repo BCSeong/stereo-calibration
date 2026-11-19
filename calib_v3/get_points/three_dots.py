@@ -6,10 +6,11 @@ from typing import List, Optional, Tuple, Dict
 
 import cv2
 import numpy as np
-from itertools import permutations
+from itertools import chain, permutations
 from scipy.spatial import cKDTree as KDTree
 from ..utils.logger import get_logger
 from ..utils.config import AffineCandidateConfig, ScoringConfig, BlobDetectorConfig, GridConfig
+from . import grid_numba
 
 @dataclass
 class DetectionResult:
@@ -76,10 +77,14 @@ class ThreeDotDetector:
             removed_fill = 0
             removed_ecc = 0
             kps: List[cv2.KeyPoint] = []
+            min_area = float(self.blob_config.min_area)
+            max_area = None if self.blob_config.max_area is None else float(self.blob_config.max_area)
+            min_fill = float(self.blob_config.min_fill)
+            min_inertia = float(np.sqrt(max(0.0, 1.0 - float(self.blob_config.max_eccentricity) ** 2)))
             for cnt in contours:
                 area = float(cv2.contourArea(cnt))
                 # 필터 1) 최소 면적: 너무 작은 컨투어 제외 (min_area={self.blob_config.min_area})
-                if area < float(self.blob_config.min_area):
+                if area < min_area:
                     removed_area += 1
                     continue
                 (x, y), r = cv2.minEnclosingCircle(cnt)
@@ -88,7 +93,7 @@ class ThreeDotDetector:
                     removed_radius += 1
                     continue
                 # 필터 2b) 면적 상한: 먼지/큰 아티팩트 제거 
-                if self.blob_config.max_area is not None and area > float(self.blob_config.max_area):
+                if max_area is not None and area > max_area:
                     removed_area += 1
                     continue
                 # 필터 3) 채움률: 도넛(속이 빈) 형태 배제
@@ -98,18 +103,37 @@ class ThreeDotDetector:
                     removed_radius += 1
                     continue
                 fill_circle = float(area / circle_area)
-                if fill_circle < float(self.blob_config.min_fill):
+                if fill_circle < min_fill:
                     removed_fill += 1
                     continue
                 # 필터 4) 이심률 기반(원형도는 여기서 판단): fitEllipse로 관성비(b/a) 계산하여 max_ecc 적용
                 if len(cnt) >= 5:
+                    # [PERF] moment-based b/a is within 0.023 of fitEllipse on all contours of the 200 sample frames;
+                    # fitEllipse (slow) only decides when the estimate is inside the +-0.1 band around the threshold
+                    Mo = cv2.moments(cnt)
+                    mu20, mu02, mu11 = Mo['mu20'], Mo['mu02'], Mo['mu11']
+                    half_tr = 0.5 * (mu20 + mu02)
+                    half_gap = np.sqrt((0.5 * (mu20 - mu02)) ** 2 + mu11 ** 2)
+                    if half_tr + half_gap > 0:
+                        est = np.sqrt(max(half_tr - half_gap, 0.0) / (half_tr + half_gap))
+                        if abs(est - min_inertia) >= 0.1:
+                            if est < min_inertia:
+                                removed_ecc += 1
+                                continue
+                            do_ellipse = False
+                        else:
+                            do_ellipse = True
+                    else:
+                        do_ellipse = True
+                else:
+                    do_ellipse = False
+                if do_ellipse:
                     try:
                         (cx, cy), (MA, ma), ang = cv2.fitEllipse(cnt)
                         a = float(max(MA, ma)) * 0.5
                         b = float(min(MA, ma)) * 0.5
                         if a > 0:
                             inertia_ratio = b / a
-                            min_inertia = float(np.sqrt(max(0.0, 1.0 - float(self.blob_config.max_eccentricity) ** 2)))
                             if inertia_ratio < min_inertia:
                                 removed_ecc += 1
                                 continue
@@ -467,21 +491,24 @@ class ThreeDotDetector:
             get_logger().debug('[DEBUG] Grid assign FAILED: center too far from (0,0)')
             return {}
         assigned: Dict[Tuple[int, int], Tuple[int, float]] = {}
-        used_idx: set[int] = set()
+        # [PERF] boolean mask instead of a set: masking used points per query was a Python loop over all of them
+        used_idx = np.zeros(n, dtype=bool)
         assigned[center_key] = (cidx, center_dist)
-        used_idx.add(cidx)
+        used_idx[cidx] = True
         frontier: List[Tuple[int, int]] = [center_key]
 
+        # [PERF] thr < 0.5, so a point can only be accepted for the key it rounds to; the nearest unused
+        # point overall passes thr only if it rounds to key, and then it is also the nearest among the
+        # rounding points (same lowest-index tie-break). So searching only the key's bucket is exact.
+        kr = np.rint(P).astype(np.int64)
+
         def nearest_idx_to_key(key: Tuple[int, int]) -> Tuple[int, float]:
-            # choose nearest UNUSED point to integer key
-            tgt = np.array(key, dtype=np.float32)
-            d = np.linalg.norm(P - tgt, axis=1)
-            # mask out used indices by inflating distance
-            if used_idx:
-                for ui in used_idx:
-                    d[ui] = 1e9
-            j = int(np.argmin(d))
-            return j, float(d[j])
+            idx = np.flatnonzero((kr[:, 0] == key[0]) & (kr[:, 1] == key[1]) & ~used_idx)
+            if len(idx) == 0:
+                return -1, 1e9
+            d = np.linalg.norm(P[idx] - np.array(key, dtype=np.float32), axis=1)
+            i = int(np.argmin(d))
+            return int(idx[i]), float(d[i])
 
         while frontier:
             u0, v0 = frontier.pop()
@@ -497,7 +524,7 @@ class ThreeDotDetector:
                     j, dist = nearest_idx_to_key(key)
                     if dist <= thr:
                         assigned[key] = (j, dist)
-                        used_idx.add(j)
+                        used_idx[j] = True
                         frontier.append(key)
         return {k: v[0] for k, v in assigned.items()}
 
@@ -530,69 +557,105 @@ class ThreeDotDetector:
             get_logger().error('[WARN] initial_grid is None')
             return {}
 
-        explored: set[Tuple[int, int]] = set()
+        # [PERF] grid state lives in arrays shared with the numba pass kernel (layout: grid_numba docstring);
+        # `assigned` is extended in insertion order after each pass, which is all the next pass reads from it
+        n_assigned = len(assigned)
+        keys = np.zeros((n_assigned + len(pts), 2), np.int64)
+        kidx = np.zeros(len(keys), np.int64)
+        keys[:n_assigned] = np.fromiter(chain.from_iterable(assigned), np.int64, 2 * n_assigned).reshape(-1, 2)
+        kidx[:n_assigned] = np.fromiter(assigned.values(), np.int64, n_assigned)
+        # margin 2: the kernel reads the 4x4 neighbourhood of anchors up to max_grid_size without bounds checks
+        M = int(max(max_grid_size, np.abs(keys[:n_assigned]).max(initial=0))) + 2
+        ins = np.full((2 * M + 1, 2 * M + 1), -1, np.int64)
+        explored = np.zeros_like(ins, dtype=np.uint8)
+        ins[keys[:n_assigned, 0] + M, keys[:n_assigned, 1] + M] = np.arange(n_assigned)
+        pts32 = np.ascontiguousarray(pts, dtype=np.float32)
+        pts_h = np.hstack([pts32, np.ones((len(pts), 1), np.float32)])
+        used_idx = np.zeros(len(pts), dtype=bool)
+        used_idx[kidx[:n_assigned]] = True
+        # the kernel reproduces LMEDS on 4 points only; other estimators take the OpenCV path for every square
+        use_kernel = estimatation_affine_method_opencv == cv2.LMEDS
 
-        def list_squares(keys: set[Tuple[int, int]]):
-            keys_list = list(keys)
-            keyset = set(keys_list)
-            for (u, v) in keys_list:
-                sq = ((u, v), (u + 1, v), (u, v + 1), (u + 1, v + 1))
-                if all(k in keyset for k in sq):
-                    yield sq
-
-        def assign_from_transform(T: np.ndarray, seeds: List[Tuple[int, int]], assigned_map: Dict[Tuple[int, int], int]) -> int:
-            Pn = np.hstack([pts, np.ones((len(pts), 1), np.float32)]) @ T.T
-            uv_assigned = set(assigned_map.keys())
-            used_idx = set(assigned_map.values())
-            grew = 0
-            for (u0, v0) in seeds:
+        def refine_square_opencv(u: int, v: int, n_snap: int, n_assigned: int) -> Tuple[int, bool]:
+            # reference semantics of one square; used for squares the kernel cannot decide
+            if explored[u + M, v + M]:
+                return n_assigned, False
+            sq = ((u, v), (u + 1, v), (u, v + 1), (u + 1, v + 1))
+            if not all(0 <= ins[ku + M, kv + M] < n_snap for (ku, kv) in sq[1:]):
+                return n_assigned, False
+            cand: Dict[Tuple[int, int], None] = {}
+            for (u0, v0) in sq:
                 for du in (-1, 0, 1):
                     for dv in (-1, 0, 1):
-                        if du == 0 and dv == 0:
-                            continue
                         key = (u0 + du, v0 + dv)
-                        if key in uv_assigned:
+                        if ins[key[0] + M, key[1] + M] >= 0 or key in cand:
                             continue
                         if abs(key[0]) > max_grid_size or abs(key[1]) > max_grid_size:
                             continue
-                        tgt = np.array(key, np.float32)
-                        d = np.linalg.norm(Pn - tgt, axis=1)
-                        # exclude used indices
-                        if used_idx:
-                            dd = d.copy()
-                            for ui in used_idx:
-                                dd[ui] = 1e9
-                            d = dd
-                        j = int(np.argmin(d))
-                        if float(d[j]) <= thr:
-                            assigned_map[key] = j
-                            uv_assigned.add(key)
-                            used_idx.add(j)
-                            grew += 1
-            return grew
+                        cand[key] = None
+            explored[u + M, v + M] = 1
+            if not cand:  # saturated square: cannot grow for any T
+                return n_assigned, False
+            src = np.float32([pts32[kidx[ins[ku + M, kv + M]]] for (ku, kv) in sq])
+            dst = np.float32(sq)
+            T_next, _ = cv2.estimateAffine2D(src, dst, method=estimatation_affine_method_opencv)  # cv2.LMEDS or cv2.RANSAC both are acceptable
+            if T_next is None:
+                return n_assigned, False
+            Pn = pts_h @ T_next.T
+            # thr < 0.5: a point can only be accepted for the key it rounds to (np.rint), so keys never
+            # compete and per-key search over the rounding bucket equals the global argmin over unused points
+            ku_all = np.rint(Pn[:, 0])
+            kv_all = np.rint(Pn[:, 1])
+            grew = False
+            for key in cand:
+                idx = np.flatnonzero((ku_all == key[0]) & (kv_all == key[1]) & ~used_idx)
+                if len(idx) == 0:
+                    continue
+                d = np.linalg.norm(Pn[idx] - np.array(key, np.float32), axis=1)
+                i = int(np.argmin(d))
+                if float(d[i]) <= thr:
+                    j = int(idx[i])
+                    ins[key[0] + M, key[1] + M] = n_assigned
+                    keys[n_assigned] = key
+                    kidx[n_assigned] = j
+                    n_assigned += 1
+                    used_idx[j] = True
+                    grew = True
+            return n_assigned, grew
 
         grew_total = True
+        n_ambiguous = 0
+        # anchors are visited in the iteration order of set(assigned.keys()) as before: squares of one pass can
+        # compete for the same key with different local transforms, so the order matters. `assigned` only grows,
+        # and adding its new keys in insertion order leaves the set's table exactly as rebuilding it would.
+        snap = set(assigned.keys())
         while grew_total:
             grew_total = False
-            keys = set(assigned.keys())
-            for sq in list_squares(keys):
-                if sq in explored:
-                    continue
-                # build correspondences (image pts -> integer coords)
-                src = np.float32([pts[assigned[sq[0]]], pts[assigned[sq[1]]], pts[assigned[sq[2]]], pts[assigned[sq[3]]]])
-                dst = np.float32([[sq[0][0], sq[0][1]], [sq[1][0], sq[1][1]], [sq[2][0], sq[2][1]], [sq[3][0], sq[3][1]]])
-                T_next, _ = cv2.estimateAffine2D(src, dst, method=estimatation_affine_method_opencv) # cv2.LMEDS or cv2.RANSAC both are acceptable
-                if T_next is None:
-                    explored.add(sq)
-                    continue
-                grew = assign_from_transform(T_next, list(sq), assigned)
-                if grew > 0:
-                    grew_total = True
-                explored.add(sq)
+            n_snap = n_assigned
+            order = np.fromiter(chain.from_iterable(snap), np.int64, 2 * len(snap)).reshape(-1, 2)
+            p = 0
+            while p < len(order):
+                if use_kernel:
+                    p, n_assigned, grew = grid_numba.dilate_pass(
+                        pts32, order, p, n_snap, n_assigned, ins, keys, kidx, used_idx, explored,
+                        float(max_grid_size), float(thr))
+                    grew_total |= grew
+                    if p == len(order):
+                        break
+                    n_ambiguous += 1
+                n_assigned, grew = refine_square_opencv(int(order[p, 0]), int(order[p, 1]), n_snap, n_assigned)
+                grew_total |= grew
+                p += 1
+            new_keys = list(map(tuple, keys[n_snap:n_assigned].tolist()))
+            assigned.update(zip(new_keys, kidx[n_snap:n_assigned].tolist()))
+            snap.update(new_keys)
+        if n_ambiguous:
+            get_logger().debug('[DBG_DILATE] %d squares near a decision boundary refined with OpenCV', n_ambiguous)
 
         # periodic refit and 3σ pruning
-        uv = np.array(list(assigned.keys()), np.float32)
-        idx = np.array(list(assigned.values()), np.int32)
+        # keys/kidx hold exactly the entries of `assigned`, in its order
+        uv = keys[:n_assigned].astype(np.float32)
+        idx = kidx[:n_assigned].astype(np.int32)
         if len(uv) >= min_seed_pairs:
             src = pts[idx]
             dst = uv
@@ -602,9 +665,7 @@ class ThreeDotDetector:
                 resid = np.linalg.norm(Pn[idx] - dst, axis=1)
                 mu, sig = float(np.mean(resid)), float(np.std(resid))
                 keep = resid <= (mu + sigma_prune * sig)
-                uv_kept = [tuple(map(int, uv[i])) for i in range(len(uv)) if keep[i]]
-                idx_kept = [int(idx[i]) for i in range(len(idx)) if keep[i]]
-                assigned = {uv_kept[i]: idx_kept[i] for i in range(len(uv_kept))}
+                assigned = dict(zip(map(tuple, keys[:n_assigned][keep].tolist()), idx[keep].tolist()))
         return assigned
 
 

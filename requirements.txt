@@ -3,4 +3,4 @@ opencv-python>=4.8
 matplotlib>=3.7
 tifffile>=2023.7.10
 scipy>=1.10
-
+numba>=0.61
