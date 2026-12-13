@@ -87,6 +87,9 @@ class AppConfig:
     verbose: bool = True
     fast: bool = False # 결과 파일만 저장: ErrorDotsReport.json, translation plot, map .bin 생략 (.tiff만) (calibration 결과/LUT 동일)
     workers: int = 0 # 검출 병렬 프로세스 수. 0 = 자동(CPU 코어 수, 최대 16), 1 = 단일 프로세스
+    flatfield: bool = False # 이진화 전 바탕 평탄화 (비네팅 보정), 기본 꺼짐
+    flatfield_kernel_px: Optional[int] = None # 바탕 추정 closing 크기(px), None = 2 × blob_dia_in_px
+    multi_target: bool = False # 한 이미지에 3-dot fiducial 타겟이 여러 개일 때 fiducial마다 격자를 만들어 (이미지, 타겟)을 각각 하나의 view로 사용
     
     # obj point 와 img point 쌍으로 camera calibration 시 outlier 제거를 위한 임계값 설정.
     # 현제 시스템에서는 사용하지 않는 것이 더 좋은 성능을 보임.
@@ -110,6 +113,7 @@ class FrameData:
     image_points: Optional[np.ndarray]  # (N,2)
     object_points: Optional[np.ndarray]  # (N,3)
     points_file: Optional[Path] = None
+    target_id: Optional[str] = None  # --multi_target: 같은 이미지의 타겟 구분 (DetectionResult.target_id), 단일 모드는 None
 
 
 @dataclass
@@ -210,7 +214,10 @@ def update_runtime_state_by_kept_indices(RuntimeState: RuntimeState, kept_indice
     else:
         kept = list(range(len(RuntimeState.FRAME_DATA_LIST)))
 
-    frame_names_all = [f"{f.image_path.parent.name}/{f.image_path.name}" for f in RuntimeState.FRAME_DATA_LIST]
+    # --multi_target: 한 이미지에 view가 타겟별로 여러 개일 수 있어 이름과 폴더 그룹 키에 '#target_id'를 붙임.
+    # 그룹 안의 연속 view가 항상 같은 물리 타겟이 되어 transport vector / 상대 변환이 타겟 간 점프를 포함하지 않음. (단일 모드: target_id=None → 기존과 동일)
+    tag = lambda f: '' if f.target_id is None else f"#{f.target_id}"
+    frame_names_all = [f"{f.image_path.parent.name}/{f.image_path.name}{tag(f)}" for f in RuntimeState.FRAME_DATA_LIST]
     RuntimeState.frame_names_list = [frame_names_all[i] for i in kept]
     RuntimeState.object_points_list = [RuntimeState.FRAME_DATA_LIST[i].object_points for i in kept]
     RuntimeState.image_points_list = [RuntimeState.FRAME_DATA_LIST[i].image_points for i in kept]
@@ -218,7 +225,8 @@ def update_runtime_state_by_kept_indices(RuntimeState: RuntimeState, kept_indice
     # by_folder 필터링
     RuntimeState.folder_index_list = {}
     for new_idx, old_idx in enumerate(kept):
-        folder_name = RuntimeState.FRAME_DATA_LIST[old_idx].image_path.parent.name
+        frame = RuntimeState.FRAME_DATA_LIST[old_idx]
+        folder_name = f"{frame.image_path.parent.name}{tag(frame)}"
         RuntimeState.folder_index_list.setdefault(folder_name, []).append(new_idx)
 
     return RuntimeState

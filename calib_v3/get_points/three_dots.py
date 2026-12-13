@@ -12,6 +12,16 @@ from ..utils.logger import get_logger
 from ..utils.config import AffineCandidateConfig, ScoringConfig, BlobDetectorConfig, GridConfig
 from . import grid_numba
 
+def flatfield_normalize(gray: np.ndarray, kernel_px: int) -> np.ndarray:
+    """바탕 평탄화 (--flatfield): 비네팅으로 가장자리 바탕이 어두우면 전역 Otsu 임계가 바탕에 가까워져
+    점이 커지거나 이웃/어두운 영역과 붙어 검출에서 빠지고, 남은 점의 중심도 치우침.
+    바탕 = closing(타원 kernel_px: 어두운 점 제거) + Gaussian(σ = kernel_px / 3), 출력 = gray / 바탕 × 200 (uint8).
+    kernel_px 는 가장 큰 어두운 점(fiducial)보다 커야 함."""
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_px, kernel_px))
+    bg = cv2.GaussianBlur(cv2.morphologyEx(gray, cv2.MORPH_CLOSE, k).astype(np.float32), (0, 0), kernel_px / 3.0)
+    return np.clip(gray.astype(np.float32) / np.maximum(bg, 1) * 200.0, 0, 255).astype(np.uint8)
+
+
 @dataclass
 class DetectionResult:
     """ single image detection result """
@@ -24,6 +34,7 @@ class DetectionResult:
     all_keypoints: List[cv2.KeyPoint]
     nn24_indices: Optional[np.ndarray] = None
     binarized_image: Optional[np.ndarray] = None  # 디버그용 이진화 이미지
+    target_id: Optional[str] = None  # run_on_image_multi 전용: 격자 +u 축의 이미지 방향(45° 단위) 기반 타겟 ID, 예) "T045"
 
 @dataclass
 class CentralCandidate:
@@ -54,6 +65,10 @@ class ThreeDotDetector:
     # ---------- Step 1: Blob detection ----------
     def detect_blobs(self, gray: np.ndarray) -> Tuple[np.ndarray, np.ndarray, List[cv2.KeyPoint]]:
         H, W = int(gray.shape[0]), int(gray.shape[1])
+        # (옵션) 이진화 전 바탕 평탄화. kernel 기본값 = 2 × blob 지름 (홀수): fiducial 점(약 1.5배)보다 큼
+        if getattr(self.blob_config, 'flatfield', False):
+            kernel_px = self.blob_config.flatfield_kernel_px or (int(2 * float(self.blob_config.blob_dia_in_px)) | 1)
+            gray = flatfield_normalize(gray, int(kernel_px))
         # Contour retrieval path
         if (self.blob_config.retrieval in ("external", "list")):
             # binarize: 사용자가 지정하지 않으면 Otsu(THRESH_BINARY), 지정 시 고정 임계
@@ -669,14 +684,11 @@ class ThreeDotDetector:
         return assigned
 
 
-    def run_on_image(self, image_path: Path, gray: np.ndarray) -> DetectionResult:
-        """단일 이미지에 대해 전체 파이프라인 실행 후 DetectionResult 반환."""
+    # ---------- Steps 1–3 (run_on_image / run_on_image_multi 공통) ----------
+    def _blobs_and_central_candidates(self, gray: np.ndarray) -> Tuple[
+            np.ndarray, np.ndarray, List[cv2.KeyPoint], Optional[np.ndarray], List[CentralCandidate], Tuple[float, float, float]]:
+        """blob 검출 → ratio sort → central candidates. 각 step 종료 시각(perf_counter)을 함께 반환."""
         import time as _time
-        _t0 = _time.perf_counter()
-
-        # Debug 정보 추출
-        sub = image_path.parent.name
-        stem = image_path.stem
 
         # step 1: blob detection
         pts, diam, kps = self.detect_blobs(gray)
@@ -692,6 +704,73 @@ class ThreeDotDetector:
         # step 3: central candidates
         cands = self.find_central_candidates(pts, order, ratio, diam)
         _t3 = _time.perf_counter()
+        return pts, diam, kps, binarized_image, cands, (_t1, _t2, _t3)
+
+    def _is_valid_Tc(self, score_tuple: Optional[Tuple[float, int]]) -> bool:
+        """choose_Tc 결과 검증: score 존재, 유한, mean_error ≤ max_affine_mean_error."""
+        return not (score_tuple is None or not np.isfinite(score_tuple[0]) or float(score_tuple[0]) > float(self.score_config.max_affine_mean_error))
+
+    # ---------- Steps 5–6 (run_on_image / run_on_image_multi 공통) ----------
+    def _grow_grid(self, pts: np.ndarray, Tc: np.ndarray, triplet: Optional[Tuple[int, int, int]], best_P: Optional[np.ndarray]) -> Tuple[Dict[Tuple[int, int], int], float]:
+        """선택된 Tc로 grid_assign(step 5) 후 dilate_with_local_refine(step 6). (grid, step 5 종료 시각) 반환."""
+        import time as _time
+
+        # step 5: grid assign
+        grid = self.grid_assign(best_P, thr=self.score_config.grid_assign_thr, fnn_grid_explore_size=self.blob_config.fnn_grid_explore_size) if best_P is not None else {}
+        _t5 = _time.perf_counter()
+
+        # DEBUG: triplet (i) 점의 할당 결과 출력
+        if triplet is not None and grid:
+            c, p, m = triplet  # c = (i) 점
+            # triplet (i) 점의 실제 좌표 확인
+            if best_P is not None and c < len(best_P):
+                triplet_i_coord = best_P[c]
+                get_logger().debug('\t\t[DBG_CHOOSE_TC] Triplet (i) point %d coordinate: (%.3f, %.3f)', c, triplet_i_coord[0], triplet_i_coord[1])
+
+
+            # Tc와 pts를 사용하여 (i) 점이 어디에 할당되었는지 확인
+            P_test = np.hstack([pts, np.ones((len(pts), 1), np.float32)]) @ Tc.T
+
+            # center_offset 검사로 이미 (0,0)에 가까운 Tc를 선택했으므로 추가 보정 불필요
+            d0_test = np.linalg.norm(P_test - np.array([0.0, 0.0], dtype=np.float32), axis=1)
+            cidx_test = int(np.argmin(d0_test))
+            center_key_test = tuple(np.round(P_test[cidx_test]).astype(np.int32))
+            center_dist_test = float(np.linalg.norm(P_test[cidx_test] - np.array(center_key_test, np.float32)))
+
+            get_logger().debug('\t\t[DBG_GRID_ASSIGN] Tc+pts: center_idx=%d, center_key=%s, center_dist=%.3f', cidx_test, str(center_key_test), center_dist_test)
+
+            # triplet (i) 점의 실제 할당 확인
+            for (u, v), idx in grid.items():
+                if idx == c:  # triplet의 (i) 점
+                    get_logger().debug('\t\t[DBG_GRID_ASSIGN] Tc+pts: Triplet (i) point %d assigned to grid (%d,%d)', c, u, v)
+                    break
+            else:
+                get_logger().debug('\t\t[DBG_GRID_ASSIGN] Tc+pts: Triplet (i) point %d NOT assigned to any grid!', c)
+
+        # step 6: dilate with local refine
+        grid = self.dilate_with_local_refine(
+            pts,
+            Tc,
+            initial_grid=grid,
+            thr=self.score_config.dilation_thr,
+            max_grid_size=self.grid_config.max_grid_size,
+            min_seed_pairs=self.score_config.min_seed_pairs,
+            sigma_prune=self.score_config.sigma_prune,
+            estimatation_affine_method_opencv=self.grid_config.estimatation_affine_method_opencv,
+        ) if grid is not None and Tc is not None else {}
+        return grid, _t5
+
+    def run_on_image(self, image_path: Path, gray: np.ndarray) -> DetectionResult:
+        """단일 이미지에 대해 전체 파이프라인 실행 후 DetectionResult 반환."""
+        import time as _time
+        _t0 = _time.perf_counter()
+
+        # Debug 정보 추출
+        sub = image_path.parent.name
+        stem = image_path.stem
+
+        # step 1-3: blob detection, ratio sort, central candidates
+        pts, diam, kps, binarized_image, cands, (_t1, _t2, _t3) = self._blobs_and_central_candidates(gray)
         # central candidates 검출 실패 시 return 수행
         if not cands:
             # 시각화는 main에서 처리 
@@ -723,7 +802,7 @@ class ThreeDotDetector:
         _t4 = _time.perf_counter()
         
         # DEBUG: 선택된 아핀 변환의 평균 격자거리(mean_error) 검증.        
-        if score_tuple is None or not np.isfinite(score_tuple[0]) or float(score_tuple[0]) > float(self.score_config.max_affine_mean_error):
+        if not self._is_valid_Tc(score_tuple):
             get_logger().warning('[WARN] mean_error of Tc is too large: %.3f > %.3f', (np.nan if score_tuple is None else float(score_tuple[0])), float(self.score_config.max_affine_mean_error))
             get_logger().info('[PERF] %s | blob=%.3fs ratio=%.3fs cands=%.3fs Tc=%.3fs (EARLY EXIT: bad Tc) TOTAL=%.3fs',
                 image_path.name, _t1-_t0, _t2-_t1, _t3-_t2, _t4-_t3, _t4-_t0)
@@ -743,50 +822,9 @@ class ThreeDotDetector:
             get_logger().debug('\t\t[DBG_CHOOSE_TC] triplet=%s (len=%d)', str(triplet), (0 if triplet is None else len(triplet)))
             get_logger().debug('\t\t[DBG_CHOOSE_TC] Tc=%s (len=%d)', str(Tc), (0 if Tc is None else len(Tc)))
 
-        
-        # step 5: grid assign
-        grid = self.grid_assign(best_P, thr=self.score_config.grid_assign_thr, fnn_grid_explore_size=self.blob_config.fnn_grid_explore_size) if best_P is not None else {}
-        _t5 = _time.perf_counter()
-        
-        # DEBUG: triplet (i) 점의 할당 결과 출력
-        if triplet is not None and grid:
-            c, p, m = triplet  # c = (i) 점
-            # triplet (i) 점의 실제 좌표 확인
-            if best_P is not None and c < len(best_P):
-                triplet_i_coord = best_P[c]
-                get_logger().debug('\t\t[DBG_CHOOSE_TC] Triplet (i) point %d coordinate: (%.3f, %.3f)', c, triplet_i_coord[0], triplet_i_coord[1])
-                
-                        
-            # Tc와 pts를 사용하여 (i) 점이 어디에 할당되었는지 확인
-            P_test = np.hstack([pts, np.ones((len(pts), 1), np.float32)]) @ Tc.T
-            
-            # center_offset 검사로 이미 (0,0)에 가까운 Tc를 선택했으므로 추가 보정 불필요
-            d0_test = np.linalg.norm(P_test - np.array([0.0, 0.0], dtype=np.float32), axis=1)
-            cidx_test = int(np.argmin(d0_test))
-            center_key_test = tuple(np.round(P_test[cidx_test]).astype(np.int32))
-            center_dist_test = float(np.linalg.norm(P_test[cidx_test] - np.array(center_key_test, np.float32)))
-            
-            get_logger().debug('\t\t[DBG_GRID_ASSIGN] Tc+pts: center_idx=%d, center_key=%s, center_dist=%.3f', cidx_test, str(center_key_test), center_dist_test)
-            
-            # triplet (i) 점의 실제 할당 확인
-            for (u, v), idx in grid.items():
-                if idx == c:  # triplet의 (i) 점
-                    get_logger().debug('\t\t[DBG_GRID_ASSIGN] Tc+pts: Triplet (i) point %d assigned to grid (%d,%d)', c, u, v)
-                    break
-            else:
-                get_logger().debug('\t\t[DBG_GRID_ASSIGN] Tc+pts: Triplet (i) point %d NOT assigned to any grid!', c)
 
-        # step 6: dilate with local refine
-        grid = self.dilate_with_local_refine(
-            pts,
-            Tc,
-            initial_grid=grid,
-            thr=self.score_config.dilation_thr,
-            max_grid_size=self.grid_config.max_grid_size,
-            min_seed_pairs=self.score_config.min_seed_pairs,
-            sigma_prune=self.score_config.sigma_prune,
-            estimatation_affine_method_opencv=self.grid_config.estimatation_affine_method_opencv,
-        ) if grid is not None and Tc is not None else {}
+        # step 5-6: grid assign, dilate with local refine
+        grid, _t5 = self._grow_grid(pts, Tc, triplet, best_P)
         _t6 = _time.perf_counter()
 
         # [PERF] step별 소요시간 로그
@@ -811,6 +849,117 @@ class ThreeDotDetector:
                                 all_keypoints=kps, nn24_indices=nn24,
                                 binarized_image=binarized_image
                                 )
+
+    @staticmethod
+    def target_id_from_Tc(Tc: np.ndarray) -> Tuple[str, float]:
+        """격자 +u 축의 이미지 상 방향(deg, 이미지 좌표계 x 오른쪽 / y 아래, 0~360)과 이를 45° 단위로 반올림한 타겟 ID("T000".."T315")."""
+        # Tc는 이미지 → 격자 아핀이므로, 이미지에서 격자 +u 한 칸 방향 = inv(Tc[:, :2]) @ (1, 0)
+        u_img = np.linalg.solve(np.asarray(Tc, np.float64)[:, :2], np.array([1.0, 0.0]))
+        ang = float(np.degrees(np.arctan2(u_img[1], u_img[0]))) % 360.0
+        return 'T%03d' % (45 * (int(round(ang / 45.0)) % 8)), ang
+
+    def run_on_image_multi(self, image_path: Path, gray: np.ndarray) -> List[DetectionResult]:
+        """한 이미지에 3-dot fiducial을 가진 타겟이 여러 개 있을 때 fiducial마다 격자를 성장시켜 타겟별 DetectionResult 리스트 반환.
+
+        - step 1-3: run_on_image와 동일 (_blobs_and_central_candidates).
+        - central candidates를 중앙 dot 사이 거리로 클러스터링 (single linkage, 연결 임계 = 4 × blob 최근접 이웃 거리의 중앙값).
+          blob 최근접 이웃 거리의 중앙값 = 이미지 상 dot pitch(px). 한 fiducial의 세 큰 dot은 격자 (0,0),(0,2),(2,-1)에 있어
+          서로 2, √5≈2.24, √13≈3.61 pitch 떨어져 있고, single linkage에서는 2.24 pitch 이하의 연결만으로 세 후보가 한 클러스터가 된다.
+          4 pitch는 기울기/배율에 의한 국부 pitch 변화에 ~1.8배 여유가 있고, 다른 타겟의 fiducial은 타겟 크기(수십 pitch 이상)만큼 떨어져 있어 섞이지 않는다.
+        - 클러스터마다 choose_Tc → run_on_image와 같은 Tc 검증(_is_valid_Tc) → grid_assign + dilate_with_local_refine (같은 파라미터, _grow_grid).
+        - 배타성: 두 개 이상의 타겟에 배정된 blob index는 그 blob을 배정한 모든 타겟에서 제거.
+        - target_id: 격자 +u 축의 이미지 방향을 45° 단위로 반올림 (target_id_from_Tc). 한 이미지에서 같은 ID가 나오면 "_2", "_3"을 붙여 구분하고 경고.
+        - 결과는 fiducial 중앙 dot의 x 좌표 순서. 검증을 통과한 타겟이 없으면 run_on_image 실패 시와 같은 결과 1개(target_id=None)를 반환.
+        """
+        import time as _time
+        _t0 = _time.perf_counter()
+
+        # step 1-3: blob detection, ratio sort, central candidates
+        pts, diam, kps, binarized_image, cands, (_t1, _t2, _t3) = self._blobs_and_central_candidates(gray)
+
+        def failed() -> List[DetectionResult]:
+            return [DetectionResult(Tc=None, center_index=None, grid_assign={}, points_xy=pts, diameters=diam,
+                                    chosen_triplet=None, all_keypoints=kps, nn24_indices=None,
+                                    binarized_image=binarized_image)]
+
+        if not cands:
+            get_logger().error('[WARN] Central element search failed: %s', str(image_path))
+            get_logger().info('[PERF] %s | blob=%.3fs ratio=%.3fs cands=%.3fs (EARLY EXIT: no cands) TOTAL=%.3fs',
+                image_path.name, _t1-_t0, _t2-_t1, _t3-_t2, _t3-_t0)
+            return failed()
+
+        # central candidates 클러스터링 (fiducial 단위, single linkage)
+        d_nn, _ = KDTree(pts).query(pts, k=2)
+        link_px = 4.0 * float(np.median(d_nn[:, 1]))
+        centers = pts[[c.center_idx for c in cands]].astype(np.float64)
+        D = np.linalg.norm(centers[:, None, :] - centers[None, :, :], axis=2)
+        labels = np.full(len(cands), -1, np.int32)
+        n_clusters = 0
+        for s in range(len(cands)):
+            if labels[s] >= 0:
+                continue
+            labels[s] = n_clusters
+            stack = [s]
+            while stack:
+                i = stack.pop()
+                for j in np.flatnonzero((D[i] <= link_px) & (labels < 0)):
+                    labels[j] = n_clusters
+                    stack.append(int(j))
+            n_clusters += 1
+
+        # step 4-6: 클러스터별 Tc 선택 → 검증 → grid 성장
+        fits = []  # [Tc, cidx, triplet, nn24, grid, score_tuple]
+        for k in range(n_clusters):
+            cl = [c for c, lab in zip(cands, labels) if lab == k]  # 후보 순서(ratio 내림차순) 유지
+            Tc, cidx, triplet, best_P, nn24, score_tuple, examined = self.choose_Tc(pts, cl)
+            if not self._is_valid_Tc(score_tuple):
+                cx, cy = centers[int(np.flatnonzero(labels == k)[0])]
+                get_logger().warning('[WARN] cluster %d/%d (%d cands near (%.0f, %.0f)): mean_error of Tc is too large: %.3f > %.3f',
+                    k + 1, n_clusters, len(cl), cx, cy, (np.nan if score_tuple is None else float(score_tuple[0])), float(self.score_config.max_affine_mean_error))
+                continue
+            grid, _ = self._grow_grid(pts, Tc, triplet, best_P)
+            fits.append([Tc, cidx, triplet, nn24, grid, score_tuple])
+        _t6 = _time.perf_counter()
+
+        if not fits:
+            get_logger().info('[PERF] %s | blob=%.3fs ratio=%.3fs cands=%.3fs targets=%.3fs (EARLY EXIT: bad Tc in all %d clusters) TOTAL=%.3fs',
+                image_path.name, _t1-_t0, _t2-_t1, _t3-_t2, _t6-_t3, n_clusters, _t6-_t0)
+            return failed()
+
+        # 배타성: 여러 타겟에 배정된 blob은 모든 타겟에서 제거 (타겟 경계에서 ID가 섞이는 것 방지)
+        claims = np.zeros(len(pts), np.int32)
+        for f in fits:
+            np.add.at(claims, np.fromiter(f[4].values(), np.int64, len(f[4])), 1)
+        shared = claims > 1
+        n_shared = int(shared.sum())
+        if n_shared:
+            for f in fits:
+                f[4] = {key: i for key, i in f[4].items() if not shared[i]}
+            get_logger().warning('[WARN] %s: %d blobs assigned to more than one target, removed from all of them', image_path.name, n_shared)
+
+        # target id 부여 (fiducial x 좌표 순)
+        fits.sort(key=lambda f: (float(pts[f[1]][0]), float(pts[f[1]][1])))
+        results: List[DetectionResult] = []
+        seen: Dict[str, int] = {}
+        for Tc, cidx, triplet, nn24, grid, score_tuple in fits:
+            base_id, u_deg = self.target_id_from_Tc(Tc)
+            seen[base_id] = seen.get(base_id, 0) + 1
+            target_id = base_id if seen[base_id] == 1 else f"{base_id}_{seen[base_id]}"
+            if target_id != base_id:
+                get_logger().warning('[WARN] %s: target id %s appears %d times in one image, renamed to %s', image_path.name, base_id, seen[base_id], target_id)
+            get_logger().info('[MULTI] %s: target=%s u_deg=%.1f fiducial=(%.1f, %.1f) num grid=%d mean_error=%.3f',
+                image_path.name, target_id, u_deg, float(pts[cidx][0]), float(pts[cidx][1]), len(grid), float(score_tuple[0]))
+            results.append(DetectionResult(Tc=Tc, center_index=cidx,
+                                           grid_assign=grid, points_xy=pts,
+                                           diameters=diam, chosen_triplet=triplet,
+                                           all_keypoints=kps, nn24_indices=nn24,
+                                           binarized_image=binarized_image,
+                                           target_id=target_id))
+        get_logger().info('[MULTI] %s: cands=%d clusters=%d (link=%.1fpx) targets=%d shared blobs removed=%d',
+            image_path.name, len(cands), n_clusters, link_px, len(results), n_shared)
+        get_logger().info('[PERF] %s | blob=%.3fs ratio=%.3fs cands=%.3fs targets=%.3fs TOTAL=%.3fs',
+            image_path.name, _t1-_t0, _t2-_t1, _t3-_t2, _t6-_t3, _t6-_t0)
+        return results
 
 
 

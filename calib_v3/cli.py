@@ -42,6 +42,9 @@ def build_argparser() -> argparse.ArgumentParser:
     # runtime/control ---------------------------------------------------------
     ap.add_argument('--fast', dest='fast', action='store_true', default=default_config.fast, help='write only the calibration results (LotaCalibrationResult.json + maps); skip ErrorDotsReport.json, the translation plot and the .bin copies of the maps (.tiff only)')
     ap.add_argument('--workers', dest='workers', type=int, default=default_config.workers, help='detection worker processes, 0 = auto (cpu count, max 16), 1 = serial')
+    ap.add_argument('--flatfield', dest='flatfield', action='store_true', default=default_config.flatfield, help='flat-field the image (divide by its background: closing + blur) before binarization, so that dots in dark (vignetted) image edges are not lost or biased')
+    ap.add_argument('--flatfield_kernel_px', dest='flatfield_kernel_px', type=int, default=default_config.flatfield_kernel_px, help='background closing size in px for --flatfield, default 2 x blob_dia_in_px (must exceed the largest dot)')
+    ap.add_argument('--multi_target', dest='multi_target', action='store_true', default=default_config.multi_target, help='several dot targets (each with its own 3-dot fiducial) in one image: grow a grid from every fiducial and use each (image, target) as its own view')
     ap.add_argument('--skip', dest='skip', type=int, default=default_config.skip, help='skip frames, 1 means all frames, 10 means every 10th frame')
     ap.add_argument('--save_debug', dest='save_debug', action='store_true', default=None, help='save debug images (prompted interactively if omitted)')
     ap.add_argument('--save_error', dest='save_error', action='store_true', default=default_config.save_error, help='save error')

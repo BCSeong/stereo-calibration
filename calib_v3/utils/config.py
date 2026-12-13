@@ -23,6 +23,8 @@ class BlobDetectorConfig:
 
     bin_threshold: float = None # if 0 or None, Otsu is used
     retrieval: str = "list"
+    flatfield: bool = False # 이진화 전 바탕 평탄화 (비네팅으로 어두운 가장자리에서 점이 빠지거나 중심이 치우치는 것 방지)
+    flatfield_kernel_px: int = None # 바탕 추정 closing 크기(px). None = 2 × blob_dia_in_px (홀수), 가장 큰 점(fiducial)보다 커야 함
 
     # -------------------------------------------------------------
     # FNN 옵션, 중앙 fiducail 검색 도구

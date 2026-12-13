@@ -40,11 +40,16 @@ def _prompt_yes_no(prompt: str, default: bool = False) -> bool:
     return raw in ("y", "yes")
 
 
-def _detect_file(det: ThreeDotDetector, img_path: Path, keep_debug_image: bool = False):
-    """Load + detect one frame. Returns (image shape or None, DetectionResult or None)."""
+def _detect_file(det: ThreeDotDetector, img_path: Path, keep_debug_image: bool = False, multi_target: bool = False):
+    """Load + detect one frame. Returns (image shape or None, DetectionResult or None).
+    With multi_target the second item is the list of DetectionResult of the image, one per target."""
     gray = cv2.imread(str(img_path), cv2.IMREAD_GRAYSCALE)
     if gray is None:
         return None, None
+    if multi_target:
+        # the results of one image share points/diameters/binarized image; pickle sends shared arrays once
+        return gray.shape, [replace(r, all_keypoints=[], binarized_image=r.binarized_image if keep_debug_image else None)
+                            for r in det.run_on_image_multi(img_path, gray)]
     res = det.run_on_image(img_path, gray)
     # cv2.KeyPoint does not pickle and main never reads it; the 16 MB binarized image is only needed for
     # --save_debug and otherwise dominated the result transfer from the workers (~3.4 GB per run)
@@ -84,16 +89,19 @@ def warmup(workers: int = 0) -> int:
     return workers
 
 
-def iter_detections(det: ThreeDotDetector, images: List[Path], workers: int, keep_debug_image: bool = False):
+def iter_detections(det: ThreeDotDetector, images: List[Path], workers: int, keep_debug_image: bool = False,
+                    multi_target: bool = False):
     """Yield (img_path, shape, result) in input order. Frames are independent, so a process pool
-    gives the same results as the serial loop (the per-frame cost is Python, not pixels)."""
+    gives the same results as the serial loop (the per-frame cost is Python, not pixels).
+    With multi_target, result is the list of per-target results of the image (see _detect_file)."""
     workers = warmup(workers)
     if workers <= 1:
         for p in images:
-            yield (p, *_detect_file(det, p, keep_debug_image))
+            yield (p, *_detect_file(det, p, keep_debug_image, multi_target))
         return
     n = len(images)
-    for p, out in zip(images, _POOL.map(_detect_file, [det] * n, images, [keep_debug_image] * n, chunksize=2)):
+    for p, out in zip(images, _POOL.map(_detect_file, [det] * n, images, [keep_debug_image] * n, [multi_target] * n,
+                                        chunksize=2)):
         yield (p, *out)
 
 
@@ -229,7 +237,12 @@ def run(argv=None) -> RuntimeState:
     logger.info('[INFO] target frames=%d', target_frames)
     workers = warmup(config.workers)
     logger.info('[INFO] detection workers=%d', workers)
-    for img_path, img_shape, res in iter_detections(det, target_images, workers, bool(config.save_debug)):
+    detections = iter_detections(det, target_images, workers, bool(config.save_debug), bool(config.multi_target))
+    if config.multi_target:
+        # --multi_target: (이미지, 타겟) 하나가 하나의 view. 이미지별 결과 리스트를 view 단위로 펼침 (읽기 실패 이미지는 res=None 그대로)
+        logger.info('[INFO] multi_target: one view per (image, target)')
+        detections = ((p, s, r) for p, s, rs in detections for r in (rs if rs is not None else [None]))
+    for img_path, img_shape, res in detections:
         gray = None
         pts = None
         diam = None
@@ -264,6 +277,11 @@ def run(argv=None) -> RuntimeState:
             except ValueError:
                 img_label = str(img_path.name)
 
+            # --multi_target: 같은 이미지의 타겟별 view가 서로 덮어쓰지 않도록 이름에 target id를 붙임 (단일 모드는 target_id=None → 변화 없음)
+            tag = '' if res.target_id is None else f"_{res.target_id}"
+            if res.target_id is not None:
+                img_label = f"{img_label}#{res.target_id}"
+
             # DEBUG 시각화 처리 
             if config.save_debug:
                 # 이미지의 상대 경로 구조 생성 (src 기준)
@@ -294,7 +312,7 @@ def run(argv=None) -> RuntimeState:
                 
                 if res.grid_assign and len(res.grid_assign) > 0:
                     # 성공한 경우
-                    out_png = debug_success_dir / f"{debug_filename}_blobs.png"
+                    out_png = debug_success_dir / f"{debug_filename}{tag}_blobs.png"
                     save_detection_overlay(gray, pts, res.chosen_triplet, out_png, None, res.nn24_indices)
                     
                     '''
@@ -304,12 +322,12 @@ def run(argv=None) -> RuntimeState:
                     '''
 
                     # (2025-12-15) 추가 : Grid path 저장
-                    grid_path_path = debug_success_dir / f"{debug_filename}_grid_path.png"
+                    grid_path_path = debug_success_dir / f"{debug_filename}{tag}_grid_path.png"
                     dist_stats = save_grid_path_report(img_path, gray, pts, res.grid_assign, res.Tc, grid_path_path, res.chosen_triplet)
                     orient_stats = compute_grid_orientation(res.grid_assign, pts)
                 else:
                     # 실패한 경우
-                    out_png = debug_fails_dir / f"{debug_filename}_blobs.png"
+                    out_png = debug_fails_dir / f"{debug_filename}{tag}_blobs.png"
                     save_detection_overlay(gray, pts, None, out_png, None, None)
                     dist_stats = {"mean": 0.0, "std": 0.0, "max": 0.0, "min": 0.0, "count": 0}
                     orient_stats = {"u_deg": 0.0, "v_deg": 0.0}
@@ -336,7 +354,8 @@ def run(argv=None) -> RuntimeState:
                     frame_data = FrameData(
                         image_path=img_path,
                         image_points=pts[list(res.grid_assign.values())],
-                        object_points=object_pts
+                        object_points=object_pts,
+                        target_id=res.target_id
                     )
                     STATE.FRAME_DATA_LIST.append(frame_data) # RuntimeState 업데이트
                     
@@ -540,7 +559,8 @@ def run(argv=None) -> RuntimeState:
                             if config.verbose:
                                 logger.warning('[WARN] Failed to load image: %s', frame.image_path)
                             continue
-                        remap_path = config.debug_dir / f"{frame.image_path.stem}_remap_preview_{new_i}.png"
+                        tag = '' if frame.target_id is None else f"_{frame.target_id}"  # --multi_target
+                        remap_path = config.debug_dir / f"{frame.image_path.stem}{tag}_remap_preview_{new_i}.png"
                         save_remap_report(
                             image_path=frame.image_path,
                             gray=gray,
@@ -573,6 +593,8 @@ def run(argv=None) -> RuntimeState:
                     except ValueError:
                         debug_subdir = frame.image_path.parent.name
                         debug_filename = frame.image_path.stem
+                    if frame.target_id is not None:  # --multi_target: (이미지, 타겟) 별 리포트
+                        debug_filename = f"{debug_filename}_{frame.target_id}"
                     
                     # 재투영 리포트 서브디렉터리 생성
                     reproj_subdir = out_reproj / debug_subdir
