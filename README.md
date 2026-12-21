@@ -182,6 +182,20 @@ sample_imgs_KYICI_4M/
 - Reprojection error visualization
 - Remap result preview
 
+## Optional: targets smaller than the FoV (`small_target`, temporary)
+
+A temporary test tool, not part of the standard calibration: it calibrates with dot targets smaller than the FoV, several of them (each with its own 3-dot fiducial) in one image. It imports `calib_v3` and does not change it, so `python -m calib_v3.main` works exactly as before.
+
+- Every (image, target) is one calibration view. A blob claimed by two targets is removed from both, each target is named by the image direction of its grid +u axis (`T000`..`T315`), and transport / relative-transform groups are folder + target.
+- `--flatfield`: divide the image by its background (closing + blur) before binarization, so that dots in dark (vignetted) image edges are not lost or biased. `--flatfield_kernel_px` sets the background kernel (default 2 x blob diameter).
+- All other options are the `calib_v3` options.
+
+```bash
+python -m small_target.main <input_image_folder> <output_folder> --dot_pitch_um 1000 --blob_dia_in_px 22 --flatfield
+```
+
+- `small_target/tools/`: scripts used with it for the FVI calibration of 2026-12. `stereo_multi/prep.py` and `stage_axes/prep.py` turn raw BayerGB frames into the mono8 PNG input, `stage_axes/axes.py` writes `stage_axes.json` (stage axis directions), and the other scripts in `stereo_multi/` and `yscan/` are analyses. The docstring of each script gives its usage; the two `prep.py` docstrings give the full command sequence.
+
 ## Notes
 
 - Default values of all options are managed in the `AppConfig` class in `calib_v3/utils/types.py`
@@ -372,6 +386,20 @@ sample_imgs_KYICI_4M/
 - 나선 경로 및 u/v 축 방향 표시
 - 재투영 에러 시각화
 - Remap 결과 미리보기
+
+## 선택 사항: FoV 보다 작은 타겟 (`small_target`, 임시)
+
+정식 캘리브레이션이 아닌 임시 테스트용 도구입니다. FoV 보다 작은 dot 타겟 여러 개(각자 3-dot fiducial 보유)를 한 이미지에 놓고 캘리브레이션합니다. `calib_v3` 를 import 해서 쓰고 수정하지 않으므로 `python -m calib_v3.main` 은 기존과 똑같이 동작합니다.
+
+- (이미지, 타겟) 하나가 캘리브레이션 view 하나입니다. 두 타겟에 동시에 배정된 blob 은 양쪽에서 제거하고, 타겟 이름은 격자 +u 축의 이미지 방향(`T000`..`T315`)이며, transport / 상대 변환 그룹은 폴더 + 타겟입니다.
+- `--flatfield`: 이진화 전에 이미지를 바탕(closing + blur)으로 나눠, 비네팅으로 어두운 가장자리의 dot 이 빠지거나 중심이 치우치지 않게 합니다. `--flatfield_kernel_px` 로 바탕 kernel 크기 지정 (기본 2 × blob 지름).
+- 나머지 옵션은 `calib_v3` 와 같습니다.
+
+```bash
+python -m small_target.main <입력_이미지_폴더> <출력_폴더> --dot_pitch_um 1000 --blob_dia_in_px 22 --flatfield
+```
+
+- `small_target/tools/`: 2026-12 FVI 캘리브레이션에 함께 쓴 스크립트. `stereo_multi/prep.py`, `stage_axes/prep.py` 는 raw BayerGB 프레임을 mono8 PNG 입력으로 바꾸고, `stage_axes/axes.py` 는 `stage_axes.json` (stage 축 방향)을 만들며, `stereo_multi/`, `yscan/` 의 나머지는 분석용입니다. 사용법은 각 스크립트 docstring 에, 전체 실행 순서는 두 `prep.py` docstring 에 있습니다.
 
 ## 참고
 
