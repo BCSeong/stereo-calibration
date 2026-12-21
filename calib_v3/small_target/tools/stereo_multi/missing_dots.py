@@ -7,7 +7,7 @@ with the FULL calibration (K, dist) and the view's rvec/tvec (<run_dir>). For ev
   B) no detected blob, but a contour     -> rejected by a blob filter (area / fill / eccentricity) or by the FNN filter
   C) no contour at all                   -> not segmented by the global Otsu binarisation (merged / too faint)
 Also: ID-shift check = |detected - predicted| for every assigned dot (an ID shift would be ~1 pitch = 43 px).
---flatfield: detect on the flat-fielded image (small_target.detector.flatfield_normalize, kernel 45 px).
+--flatfield: detect on the flat-fielded image (calib_v3.small_target.detector.flatfield_normalize, kernel 45 px).
 usage: python missing_dots.py <run_dir> <input_dir with frame_NNNNNN.png> <frames, comma separated> [--flatfield] [--out JSON]
        (default --out: <run_dir>/missing_dots_<0|1>_<first>_<last>.json, 1 = --flatfield)"""
 import sys, json, argparse
@@ -17,14 +17,14 @@ from collections import Counter, defaultdict
 import numpy as np, cv2
 from scipy.spatial import cKDTree
 sys.stdout.reconfigure(encoding="utf-8")
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))  # repo root
 from calib_v3.utils.types import AppConfig, merge_config_from_app
 from calib_v3.utils.config import GridConfig, AffineCandidateConfig, ScoringConfig
-from small_target.detector import MultiTargetDetector, SmallTargetBlobConfig, flatfield_normalize
+from calib_v3.small_target.detector import MultiTargetDetector, SmallTargetBlobConfig, flatfield_normalize
 import logging; logging.disable(logging.CRITICAL)
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument("run", type=Path, help="small_target.main output folder (report/ErrorDotsReport.json, LotaCalibrationResult.json)")
+ap.add_argument("run", type=Path, help="calib_v3.small_target output folder (report/ErrorDotsReport.json, LotaCalibrationResult.json)")
 ap.add_argument("input", type=Path, help="folder with the calibration input frame_NNNNNN.png")
 ap.add_argument("frames", help="frame numbers, comma separated, e.g. 26,62,125")
 ap.add_argument("--flatfield", action="store_true", help="flat-field the image before detection")

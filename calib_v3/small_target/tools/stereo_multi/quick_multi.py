@@ -4,11 +4,11 @@ usage: python quick_multi.py <input_dir with frame_NNNNNN.png> <frame numbers...
 import sys, logging
 from pathlib import Path
 import cv2
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))  # repo root
 from calib_v3.utils.types import AppConfig, merge_config_from_app
 from calib_v3.utils.config import GridConfig, AffineCandidateConfig, ScoringConfig
 from calib_v3.utils.logger import get_logger
-from small_target.detector import MultiTargetDetector, SmallTargetBlobConfig
+from calib_v3.small_target.detector import MultiTargetDetector, SmallTargetBlobConfig
 
 IN = Path(sys.argv[1])
 blob = 22.0

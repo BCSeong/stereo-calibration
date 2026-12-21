@@ -2,8 +2,8 @@
 """Raw BayerGB8 5120x5120 frames -> mono8 (COLOR_BayerGB2GRAY), centre 2048 rows (5120 x 2048 w x h), PNG.
 
 Production stereo calibration of 2026-12-13 (recon/calibration/stereo/LotaCalibrationResult.json), from the repo root:
-  python small_target/tools/stereo_multi/prep.py <work>/input/_1
-  python -m small_target.main <work>/input <work>/out -p 1000 -b 22 --flatfield      (answer the two prompts: n, n)
+  python calib_v3/small_target/tools/stereo_multi/prep.py <work>/input/_1
+  python -m calib_v3.small_target <work>/input <work>/out -p 1000 -b 22 --flatfield      (answer the two prompts: n, n)
 Python: lota_tools/.venv39 (OpenCV 4.10) for both steps, as for the production result. OpenCV >= 4.13 gives a
 BayerGB2GRAY that differs by +-1 grey level, which moves some detected dot centroids (p99 0.4 px, max 1.8 px).
 usage: python prep.py <dst_dir> [--src SRC_DIR]"""

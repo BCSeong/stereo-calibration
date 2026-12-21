@@ -4,10 +4,10 @@ from every target. usage: python test_exclusivity.py <two-target frame, e.g. <wo
 import sys
 from pathlib import Path
 import cv2
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))  # repo root
 from calib_v3.utils.types import AppConfig, merge_config_from_app
 from calib_v3.utils.config import GridConfig, AffineCandidateConfig, ScoringConfig
-from small_target.detector import MultiTargetDetector, SmallTargetBlobConfig
+from calib_v3.small_target.detector import MultiTargetDetector, SmallTargetBlobConfig
 
 blob = 22.0
 app = AppConfig(src=Path('.'), dst=Path('.'), debug_dir=Path('.'))

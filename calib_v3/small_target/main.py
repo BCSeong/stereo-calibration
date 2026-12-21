@@ -1,7 +1,7 @@
-"""small_target.main: calib_v3 calibration with several dot targets (each with its own 3-dot fiducial) in one image.
+"""calib_v3.small_target: calib_v3 calibration with several dot targets (each with its own 3-dot fiducial) in one image.
 
-Optional, temporary tool for targets smaller than the FoV. calib_v3 is imported, not modified, so
-`python -m calib_v3.main` is unchanged.
+Optional, temporary tool for targets smaller than the FoV. The rest of calib_v3 is imported, not modified, and does
+not import this subpackage, so `python -m calib_v3.main` is unchanged.
 
 - Every (image, target) is its own calibration view (MultiTargetDetector.run_on_image_multi). A blob claimed by two
   targets is removed from both; each target is labelled by the image direction of its grid +u axis (T000..T315).
@@ -13,7 +13,8 @@ Optional, temporary tool for targets smaller than the FoV. calib_v3 is imported,
 run() is calib_v3.main.run (master a5aab4c) with the changes of commit f16971c (--multi_target always on);
 detection, calibration, LUT and reports are the calib_v3 functions.
 
-usage: python -m small_target.main <src> <dst> -p <dot pitch um> -b <blob diameter px> [--flatfield] [other calib_v3 options]
+usage: python -m calib_v3.small_target <src> <dst> -p <dot pitch um> -b <blob diameter px> [--flatfield] [other calib_v3 options]
+       (or double-click run_small_target.bat)
 """
 from __future__ import annotations
 
@@ -55,7 +56,8 @@ def build_argparser():
     """calib_v3 CLI + --flatfield / --flatfield_kernel_px."""
     default_config = SmallTargetAppConfig(src=None, dst=None, debug_dir=None)
     ap = _build_calib_v3_argparser()
-    ap.description = ('small_target: calib_v3 with several dot targets (each with its own 3-dot fiducial) in one image, '
+    ap.prog = 'python -m calib_v3.small_target'
+    ap.description = ('calib_v3.small_target: calib_v3 with several dot targets (each with its own 3-dot fiducial) in one image, '
                       'one calibration view per (image, target). Temporary tool for targets smaller than the FoV.')
     ap.add_argument('--flatfield', dest='flatfield', action='store_true', default=default_config.flatfield, help='flat-field the image (divide by its background: closing + blur) before binarization, so that dots in dark (vignetted) image edges are not lost or biased')
     ap.add_argument('--flatfield_kernel_px', dest='flatfield_kernel_px', type=int, default=default_config.flatfield_kernel_px, help='background closing size in px for --flatfield, default 2 x blob_dia_in_px (must exceed the largest dot)')
@@ -163,7 +165,7 @@ def run(argv=None) -> RuntimeState:
     log_path = Path(config.debug_dir) / 'calibration.log'
     init_logger(log_path)
     logger = get_logger()
-    logger.info('[ENTER] small_target.main.run')
+    logger.info('[ENTER] calib_v3.small_target.main.run')
 
     # 디렉터리 생성
     config.debug_dir.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np, cv2
 sys.stdout.reconfigure(encoding="utf-8")
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-ap.add_argument("run", type=Path, help="small_target.main output folder")
+ap.add_argument("run", type=Path, help="calib_v3.small_target output folder")
 ap.add_argument("input", type=Path, help="folder with the calibration input frame_NNNNNN.png")
 ap.add_argument("frames", type=int, nargs="*", default=[30, 62, 101])
 ap.add_argument("--out", type=Path, default=None, help="output folder for the PNGs")

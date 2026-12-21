@@ -13,7 +13,7 @@ Evaluation
       (K/pose absorb an affine) -> non-affine difference (px). Smaller = less data-sensitive LUT
   (2) cross-validation: calibrate on A, re-estimate poses of B views with A's model (PnP), RMS on B (and B->A)
   (3) full-data residual RMS by image region
-usage: python distortion_methods.py <run_dir of small_target.main (with report/ErrorDotsReport.json)>"""
+usage: python distortion_methods.py <run_dir of calib_v3.small_target (with report/ErrorDotsReport.json)>"""
 import json, sys, time
 from pathlib import Path
 import numpy as np, cv2

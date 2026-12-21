@@ -5,9 +5,9 @@
   Yscan/multi_lane_y_YYYYYYum/frame__000001_*.bmp  -> <dst>/yYYYYYY/frame__000001.png
   Zscan/zNN_Z.ZZZZmm/frame__000001_*.bmp           -> <dst>/zNN/frame__000001.png
 Stage axes (recon/calibration/stage_axes.json), from the repo root:
-  python small_target/tools/stage_axes/prep.py <work>/input
-  python -m small_target.main <work>/input <work>/out -p 1000 -b 22 --flatfield      (answer the two prompts: n, n)
-  python small_target/tools/stage_axes/axes.py <work>/out
+  python calib_v3/small_target/tools/stage_axes/prep.py <work>/input
+  python -m calib_v3.small_target <work>/input <work>/out -p 1000 -b 22 --flatfield      (answer the two prompts: n, n)
+  python calib_v3/small_target/tools/stage_axes/axes.py <work>/out
 Python: the calibration step needs lota_tools/.venv39 (OpenCV 4.10). The stage_axes.json of 2026-12-14 was made with
 prep.py and axes.py run by Python 3.11 / OpenCV 5.0 (BayerGB2GRAY differs by +-1 grey level from 4.10, solvePnP by
 ~1e-5); with .venv39 for all three steps the corrections change by <= 0.0013 um/mm (slope s.e. 0.01-0.23 um/mm).

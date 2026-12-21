@@ -2,7 +2,7 @@
 """Leave-one-target-out jackknife of the calibration: how much do fx, principal point, resolution (Z/fx) and the
 undistortion LUT move when one of the 4 targets is left out? (OpenCV, every 4th point per view; flat-field run data)
 Methods: M1 5-coef, M2 k3 fixed.
-usage: python jackknife.py <run_dir of small_target.main (with report/ErrorDotsReport.json)>"""
+usage: python jackknife.py <run_dir of calib_v3.small_target (with report/ErrorDotsReport.json)>"""
 import json, sys
 from pathlib import Path
 import numpy as np, cv2

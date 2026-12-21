@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Stage X / Y / Z axis directions in the camera frame from the stereo-target scans (F:/captured_data/FVI/stereo_cal,
-2026-12-14). Dots: python -m small_target.main on the frames of prep.py (<run>/report/ErrorDotsReport.json). Pose: solvePnP
+2026-12-14). Dots: python -m calib_v3.small_target on the frames of prep.py (<run>/report/ErrorDotsReport.json). Pose: solvePnP
 with the production calibration (--calib, default recon/calibration/stereo/LotaCalibrationResult.json, ROI rows 1536..3583).
 Per axis: joint line fit t = slope * s + offset_target (one offset per target) over the commanded position s [mm]
 -> slope [camera mm / mm].
@@ -93,7 +93,7 @@ def fit_axis(vs):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("run", type=Path, help="small_target.main output folder of the stage-axis frames (report/ErrorDotsReport.json)")
+    ap.add_argument("run", type=Path, help="calib_v3.small_target output folder of the stage-axis frames (report/ErrorDotsReport.json)")
     ap.add_argument("--calib", type=Path, default=Path(r"D:\LOTA\real_time\captured_data\FVI\recon\calibration\stereo\LotaCalibrationResult.json"),
                     help="calibration whose K / distortion / transport are used (default: %(default)s)")
     ap.add_argument("--src", type=Path, default=Path(r"F:\captured_data\FVI\stereo_cal"),
@@ -172,7 +172,7 @@ if __name__ == "__main__":
                     "(external trigger, constant trigger offset does not change the slope). Zscan has 7 points (5 mm steps): "
                     "see slope_se_um_per_mm and residual_rms_um. Pose: solvePnP per (image, target), views with "
                     f">= {MIN_PTS} dots and reprojection <= {MAX_REPROJ_PX} px; joint line fit with one offset per target, "
-                    f"views beyond {CLIP_SIGMA} x rms rejected. Script: stereo-calibration/small_target/tools/stage_axes/axes.py")
+                    f"views beyond {CLIP_SIGMA} x rms rejected. Script: stereo-calibration/calib_v3/small_target/tools/stage_axes/axes.py")
     dst = args.out or RUN / "stage_axes.json"
     dst.write_text(json.dumps(out, indent=1), encoding="utf-8")
     (RUN / "poses.json").write_text(json.dumps([dict(axis=v["axis"], s=v["s"], folder=v["folder"], frame=v["frame"], target=v["target"],

@@ -2,12 +2,12 @@
 """Is the large cross-validation error real or a PnP artefact? Calibrate halves with the repo's fast solver (M1),
 then evaluate the other half with three pose estimates: (a) solvePnP ITERATIVE from scratch, (b) IPPE (planar) +
 LM refine, (c) LM refine starting from the full-data calibration pose. Also per-target in-sample check.
-usage: python crossval_check.py <run_dir of small_target.main (with report/ErrorDotsReport.json)>"""
+usage: python crossval_check.py <run_dir of calib_v3.small_target (with report/ErrorDotsReport.json)>"""
 import json, sys
 from pathlib import Path
 import numpy as np, cv2
 sys.stdout.reconfigure(encoding="utf-8")
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # repo root
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))  # repo root
 from calib_v3.calibrate_points.fast_calib import fast_calibrate_camera
 RUN = Path(sys.argv[1])
 W, H = 5120, 2048
