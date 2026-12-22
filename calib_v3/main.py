@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import atexit
 import os
+import sys
 import traceback
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -466,10 +467,11 @@ def run(argv=None) -> RuntimeState:
                     logger.info(' 2) Grid params: grid_assign_thr, dilation_thr, affine_score_thr, max_affine_mean_error')
                     logger.info(' 3) Use --remove_outliers with --outlier_threshold 2.0')
                 else:
-                    print("\n[FAIL] Calibration quality is poor. Would you like to save debug results? (y/n): ", end="")
+                    print(f"\n[FAIL] RMS reprojection error {float(STATE.CALIB_RESULT.reprojected):.3f} px > 0.5 px. "
+                          f"Remove outlier views (per-view RMS > {config.outlier_threshold} px) and re-calibrate? (y/n): ", end="")
                     response = input().strip().lower()
                     if response == 'y' or response == 'yes':
-                        logger.info('[BRANCH] Re-running with debug enabled...')
+                        logger.info('[BRANCH] Re-calibrating without outlier views (per-view RMS > %s px)', str(config.outlier_threshold))
 
                         # remove_outliers 옵션 활성화하여 재실행
                         logger.info('[BRANCH] calibrate_shared called (remove_outliers=True, use_guess=%s)', str(use_guess))
@@ -494,9 +496,9 @@ def run(argv=None) -> RuntimeState:
                             print("[SUCCESS] Re-calibration completed successfully with remove_outliers enabled\n")
                             
                         else:
-                            print("[FAIL] Re-calibration still failed. Please check debug results and adjust parameters.")                            
+                            print("[FAIL] Re-calibration still failed (RMS > 0.5 px). Re-run with --save_debug to check the detection and adjust the parameters.")                            
                     else:
-                        logger.info('[LEAVE] Exiting without re-calibration(remove_outliers=True).')
+                        logger.info('[BRANCH] No re-calibration: results are saved with all views (RMS > 0.5 px).')
             
             # outlier 제거 후 남은 프레임 인덱스 리스트를 기반으로 FRAME_DATA_LIST를 정렬/필터링
             STATE = update_runtime_state_by_kept_indices(
@@ -606,14 +608,19 @@ def run(argv=None) -> RuntimeState:
     return STATE
 
 
+def cli_exit_code(state: RuntimeState) -> int:
+    """Command line exit code: 0 = RMS reprojection error <= 0.5 px, 1 = otherwise (RMS > 0.5 px, no usable frames,
+    or the calibration failed before the RMS was set). The results may be written in either case."""
+    reproj = getattr(state, 'reprojected', None)
+    # reprojected가 없거나 숫자가 아니면 실패로 간주
+    if reproj is None or not isinstance(reproj, (int, float, np.floating)):
+        return 1
+    return 0 if reproj <= 0.5 else 1
+
+
 if __name__ == '__main__':
     STATE1 = run()
     # GUI나 외부에서 사용할 수 있도록 RuntimeState 반환
     # CLI 실행 시에는 성공 여부에 따라 exit code 반환
-    reproj = getattr(STATE1, 'reprojected', None)
-    # reprojected가 없거나 숫자가 아니면 실패로 간주
-    if reproj is None or not isinstance(reproj, (int, float, np.floating)):
-        exit_code = 1
-    else:
-        exit_code = 0 if reproj <= 0.5 else 1   
+    sys.exit(cli_exit_code(STATE1))
 

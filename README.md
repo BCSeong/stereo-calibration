@@ -6,14 +6,14 @@ English · 한국어 (Korean version below)
 
 ## Requirements
 
-- **Python**: 3.7 or later (recommended: 3.9)
+- **Python**: 3.9 – 3.12 (recommended: 3.9). `requirements.txt` pins `numba==0.60.0` (as in the production environment), which has wheels for Python 3.9 – 3.12 only.
 - **OpenCV** is pinned in `requirements.txt` to `opencv-contrib-python==4.10.0.84`, the version of the production calibration: `COLOR_BayerGB2GRAY` differs by ±1 grey level between 4.10 and 4.13+, which moves detected dots and changes the stage-axis corrections by up to 0.0013 µm/mm.
 
 ## Setup and run (Windows / other PCs)
 
 So that this folder alone is enough to run the tool on another PC, we recommend creating a virtual environment (`.venv`) inside the folder.
 
-**1. Create a virtual environment (first time only)** — Requires Python 3.7 or later (3.9 recommended) (tested with: Python 3.9.12)
+**1. Create a virtual environment (first time only)** — Requires Python 3.9 – 3.12 (3.9 recommended) (tested with: Python 3.9.12)
 
 ```bat
 cd stereo-calibration
@@ -27,6 +27,7 @@ py -3.9 -m venv .venv
 - Double-click `run_stereo_calibration.bat`, or run it from a command prompt with arguments: `run_stereo_calibration.bat sample_imgs_KYICI_4M output_4M_KY --dot_pitch_um 500 --blob_dia_in_px 25`
 - If you run it without arguments, it asks for the required values interactively.
 - When it finishes, it shows the result code (Exit code) and the window stays open and waits.
+- Exit code (also of `python -m calib_v3.main` and `python -m calib_v3.small_target`): 0 = RMS reprojection error ≤ 0.5 px, non-zero = otherwise (RMS > 0.5 px, no usable frames, or an error); the results may be written in either case.
 - `run_small_target.bat` is the second entry, for the optional small-target calibration (see [below](#optional-targets-smaller-than-the-fov-calib_v3small_target-temporary)); it works the same way.
 
 **Python used by `run_stereo_calibration.bat` and `run_small_target.bat` (search order)**
@@ -214,14 +215,14 @@ python -m calib_v3.small_target <input_image_folder> <output_folder> --dot_pitch
 
 ## 요구사항
 
-- **Python**: 3.7 이상 (권장: 3.9)
+- **Python**: 3.9 – 3.12 (권장: 3.9). `requirements.txt` 가 production 환경과 같은 `numba==0.60.0` 으로 고정되어 있고, 이 버전은 Python 3.9 – 3.12 용 wheel 만 있습니다.
 - **OpenCV** 는 `requirements.txt` 에서 production calibration 과 같은 `opencv-contrib-python==4.10.0.84` 로 고정합니다: `COLOR_BayerGB2GRAY` 가 4.10 과 4.13+ 에서 ±1 grey level 다르고, 이 때문에 검출된 dot 위치가 움직여 stage-axis correction 이 최대 0.0013 µm/mm 달라집니다.
 
 ## 환경 설정과 실행 (Windows / 다른 PC)
 
 다른 PC에서도 이 폴더만 받으면 실행할 수 있도록, 폴더 안에 가상환경(`.venv`)을 만드는 것을 권장합니다.
 
-**1. 가상환경 만들기 (최초 1회)** — Python 3.7 (권장 3.9) 이상 필요 (검증 환경: Python 3.9.12)
+**1. 가상환경 만들기 (최초 1회)** — Python 3.9 – 3.12 필요 (권장 3.9) (검증 환경: Python 3.9.12)
 
 ```bat
 cd stereo-calibration
@@ -235,6 +236,7 @@ py -3.9 -m venv .venv
 - `run_stereo_calibration.bat` 를 더블클릭하거나, 명령창에서 인자를 붙여 실행합니다: `run_stereo_calibration.bat sample_imgs_KYICI_4M output_4M_KY --dot_pitch_um 500 --blob_dia_in_px 25`
 - 인자 없이 실행하면 필요한 값을 대화형으로 묻습니다.
 - 끝나면 결과 코드(Exit code)를 표시하고 창이 닫히지 않고 대기합니다.
+- Exit code (`python -m calib_v3.main`, `python -m calib_v3.small_target` 도 같음): 0 = RMS reprojection error ≤ 0.5 px, 그 밖은 non-zero (RMS > 0.5 px, 쓸 수 있는 프레임 없음, 또는 오류). 어느 경우든 결과 파일은 저장될 수 있습니다.
 - `run_small_target.bat` 은 선택 사항인 small-target 캘리브레이션용 두 번째 실행 파일이며 (아래 "선택 사항: FoV 보다 작은 타겟" 절 참고), 사용법은 같습니다.
 
 **`run_stereo_calibration.bat`, `run_small_target.bat` 가 사용하는 Python (찾는 순서)**

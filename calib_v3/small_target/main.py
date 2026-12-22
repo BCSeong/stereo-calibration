@@ -18,6 +18,7 @@ usage: python -m calib_v3.small_target <src> <dst> -p <dot pitch um> -b <blob di
 """
 from __future__ import annotations
 
+import sys
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import List, Optional
@@ -27,7 +28,7 @@ import cv2
 
 import calib_v3.main as _calib_v3_main
 from calib_v3.cli import build_argparser as _build_calib_v3_argparser, update_dataclass_from_namespace
-from calib_v3.main import _prompt_non_empty, _prompt_yes_no, warmup
+from calib_v3.main import _prompt_non_empty, _prompt_yes_no, warmup, cli_exit_code
 from calib_v3.utils.logger import init_logger, get_logger
 from calib_v3.calibrate_points.calibrator import calibrate_shared
 from calib_v3.utils.reporting import convert_and_update_runtime_state, save_calibration_results_from_runtime_state
@@ -478,10 +479,11 @@ def run(argv=None) -> RuntimeState:
                     logger.info(' 2) Grid params: grid_assign_thr, dilation_thr, affine_score_thr, max_affine_mean_error')
                     logger.info(' 3) Use --remove_outliers with --outlier_threshold 2.0')
                 else:
-                    print("\n[FAIL] Calibration quality is poor. Would you like to save debug results? (y/n): ", end="")
+                    print(f"\n[FAIL] RMS reprojection error {float(STATE.CALIB_RESULT.reprojected):.3f} px > 0.5 px. "
+                          f"Remove outlier views (per-view RMS > {config.outlier_threshold} px) and re-calibrate? (y/n): ", end="")
                     response = input().strip().lower()
                     if response == 'y' or response == 'yes':
-                        logger.info('[BRANCH] Re-running with debug enabled...')
+                        logger.info('[BRANCH] Re-calibrating without outlier views (per-view RMS > %s px)', str(config.outlier_threshold))
 
                         # remove_outliers 옵션 활성화하여 재실행
                         logger.info('[BRANCH] calibrate_shared called (remove_outliers=True, use_guess=%s)', str(use_guess))
@@ -506,9 +508,9 @@ def run(argv=None) -> RuntimeState:
                             print("[SUCCESS] Re-calibration completed successfully with remove_outliers enabled\n")
 
                         else:
-                            print("[FAIL] Re-calibration still failed. Please check debug results and adjust parameters.")
+                            print("[FAIL] Re-calibration still failed (RMS > 0.5 px). Re-run with --save_debug to check the detection and adjust the parameters.")
                     else:
-                        logger.info('[LEAVE] Exiting without re-calibration(remove_outliers=True).')
+                        logger.info('[BRANCH] No re-calibration: results are saved with all views (RMS > 0.5 px).')
 
             # outlier 제거 후 남은 프레임 인덱스 리스트를 기반으로 FRAME_DATA_LIST를 정렬/필터링
             STATE = update_runtime_state_by_kept_indices(
@@ -622,4 +624,4 @@ def run(argv=None) -> RuntimeState:
 
 
 if __name__ == '__main__':
-    run()
+    sys.exit(cli_exit_code(run()))  # 0 = RMS <= 0.5 px, 1 = otherwise (calib_v3.main.cli_exit_code)

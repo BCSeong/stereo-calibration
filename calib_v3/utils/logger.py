@@ -13,9 +13,10 @@ def init_logger(log_path: Path, console_level: int = logging.INFO, file_level: i
     logger = logging.getLogger(_LOGGER_NAME)
     logger.setLevel(logging.DEBUG)
 
-    # Remove existing handlers to allow re-init
-    while logger.handlers:
-        logger.handlers.pop()
+    # Remove existing handlers to allow re-init; close them so the previous log file is not held open
+    for h in list(logger.handlers):
+        logger.removeHandler(h)
+        h.close()
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
 

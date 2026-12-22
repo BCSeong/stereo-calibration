@@ -36,6 +36,8 @@ set EXIT_CODE=!ERRORLEVEL!
 if !EXIT_CODE! neq 0 (
     echo.
     echo Exit code: !EXIT_CODE!
+    echo Non-zero: the calibration did not finish, or its RMS reprojection error is above 0.5 px.
+    echo Results may still be written. See report\calibration.log in the output folder.
 )
 echo.
 pause
