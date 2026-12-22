@@ -7,6 +7,7 @@ English · 한국어 (Korean version below)
 ## Requirements
 
 - **Python**: 3.7 or later (recommended: 3.9)
+- **OpenCV** is pinned in `requirements.txt` to `opencv-contrib-python==4.10.0.84`, the version of the production calibration: `COLOR_BayerGB2GRAY` differs by ±1 grey level between 4.10 and 4.13+, which moves detected dots and changes the stage-axis corrections by up to 0.0013 µm/mm.
 
 ## Setup and run (Windows / other PCs)
 
@@ -214,6 +215,7 @@ python -m calib_v3.small_target <input_image_folder> <output_folder> --dot_pitch
 ## 요구사항
 
 - **Python**: 3.7 이상 (권장: 3.9)
+- **OpenCV** 는 `requirements.txt` 에서 production calibration 과 같은 `opencv-contrib-python==4.10.0.84` 로 고정합니다: `COLOR_BayerGB2GRAY` 가 4.10 과 4.13+ 에서 ±1 grey level 다르고, 이 때문에 검출된 dot 위치가 움직여 stage-axis correction 이 최대 0.0013 µm/mm 달라집니다.
 
 ## 환경 설정과 실행 (Windows / 다른 PC)
 

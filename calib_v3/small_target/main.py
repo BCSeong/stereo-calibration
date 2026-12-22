@@ -500,7 +500,7 @@ def run(argv=None) -> RuntimeState:
                             kept_indices=STATE.CALIB_RESULT.kept_indices
                         )
 
-                        calibration_success = (STATE.reprojected <= 0.5)
+                        calibration_success = (float(STATE.CALIB_RESULT.reprojected) <= 0.5)
                         logger.info('[INFO] Reprojection error with outlier removal: %s', str(STATE.CALIB_RESULT.reprojected))
                         if calibration_success:
                             print("[SUCCESS] Re-calibration completed successfully with remove_outliers enabled\n")
